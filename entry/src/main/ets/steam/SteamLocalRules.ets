@@ -184,9 +184,10 @@ export const STEAM_GPU_ARGUMENTS: string[] = ['-nocrashmonitor', '-noshaders', '
   '-no-cef-sandbox', '-vrdisable', '-cef-disable-breakpad'];
 
 export function steamLaunchArguments(action: string, appId: string, compatibility: boolean,
-  gameArguments: string[] = [], clientAction: string = 'library'): string[] {
-  const args = STEAM_GPU_ARGUMENTS.slice();
+  gameArguments: string[] = [], clientAction: string = 'library', amd64Client: boolean = false): string[] {
+  const args = amd64Client ? ['-no-cef-sandbox'] : STEAM_GPU_ARGUMENTS.slice();
   if (compatibility) args.push('-cef-disable-gpu');
+  else if (amd64Client) args.push('-cef-force-gpu');
   if (action === 'play' || action === 'install') {
     if (!isSteamAppId(appId)) throw new Error('Steam AppID 无效');
     if (action === 'play') return args.concat(['-silent', '-applaunch', appId], gameArguments);

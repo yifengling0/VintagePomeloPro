@@ -423,7 +423,7 @@ export class AppSessionService {
       }
       launchArguments = steamLaunchArguments(action, app.steam.appId,
         steam.isCompatibility(), action === 'play' ? launchArguments : [],
-        app.steam.clientAction ?? 'library');
+        app.steam.clientAction ?? 'library', steam.isAmd64Client());
       if (action === 'open') {
         // Keep cold and warm launches on the same managed argument policy.
         // Imported batch files can discard the library URI and leave startup

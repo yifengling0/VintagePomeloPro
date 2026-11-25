@@ -57,9 +57,10 @@ export class SteamLocalService {
   private context: common.UIAbilityContext | null = null;
   private root: string = '';
   private store: preferences.Preferences | null = null;
-  reloadConfiguration(): void { this.compatibility = this.store?.getSync('compatibility', true) as boolean ?? true; }
-  // CEF GPU menus can remain white on Mini. Default only the Steam UI to
-  // software drawing; explicit saved choices and game graphics stay separate.
+  reloadConfiguration(): void {
+    const amd64 = this.isAmd64Client();
+    this.compatibility = this.store?.getSync(this.compatibilityKey(amd64), !amd64) as boolean ?? !amd64;
+  }
   private compatibility: boolean = true;
   private importing: boolean = false;
   private committing: boolean = false;
@@ -76,12 +77,39 @@ export class SteamLocalService {
     this.context = context;
     this.root = root;
     this.store = await preferences.getPreferences(context, 'steam_local_client');
-    this.compatibility = this.store.getSync('compatibility', true) as boolean;
     await this.recover();
+    this.reloadConfiguration();
   }
   getClientDirectory(): string { return this.root ? this.root + '/Steam' : ''; }
   isInstalled(): boolean { return this.root.length > 0 && exists(this.getClientDirectory() + '/steam.exe'); }
   isCompatibility(): boolean { return this.compatibility; }
+
+  isAmd64Client(): boolean {
+    if (!this.root) return false;
+    const path = this.getClientDirectory() + '/steam.exe';
+    let file: fs.File | null = null;
+    try {
+      file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const header = new ArrayBuffer(64);
+      if (fs.readSync(file.fd, header, { length: header.byteLength }) !== header.byteLength) return false;
+      const dos = new DataView(header);
+      if (dos.getUint16(0, true) !== 0x5a4d) return false;
+      const offset = dos.getUint32(60, true);
+      const image = new ArrayBuffer(6);
+      if (offset < header.byteLength || offset > fs.statSync(path).size - image.byteLength ||
+        fs.readSync(file.fd, image, { offset, length: image.byteLength }) !== image.byteLength) return false;
+      const pe = new DataView(image);
+      return pe.getUint32(0, true) === 0x00004550 && pe.getUint16(4, true) === 0x8664;
+    } catch (_) {
+      return false;
+    } finally {
+      if (file) fs.closeSync(file);
+    }
+  }
+
+  private compatibilityKey(amd64: boolean): string {
+    return amd64 ? 'compatibility-amd64' : 'compatibility';
+  }
   isImporting(): boolean { return this.importing; }
   canLaunch(): boolean { return !this.committing; }
   hasForeignClient(processes: NativeProcessInfo[] = testNapi.getProcessList() as NativeProcessInfo[]): boolean {
@@ -101,7 +129,7 @@ export class SteamLocalService {
 
   private async prepareLaunchFiles(): Promise<void> {
     this.syncGameOpenGLSettings();
-    await this.ensureGpuDependencies();
+    if (!this.isAmd64Client()) await this.ensureGpuDependencies();
     // An existing client accepts the URI/game request without touching its
     // installation. Keep the same check at each migration's write boundary.
     if (!this.canPrepareClientFiles()) return;
@@ -201,7 +229,10 @@ export class SteamLocalService {
 
   async setCompatibility(value: boolean): Promise<void> {
     this.compatibility = value;
-    if (this.store) { await this.store.put('compatibility', value); await this.store.flush(); }
+    if (this.store) {
+      await this.store.put(this.compatibilityKey(this.isAmd64Client()), value);
+      await this.store.flush();
+    }
   }
   subscribe(listener: SteamImportListener): void { this.listeners.push(listener); listener(this.progress); }
   unsubscribe(listener: SteamImportListener): void { this.listeners = this.listeners.filter((item: SteamImportListener) => item !== listener); }
@@ -284,6 +315,7 @@ export class SteamLocalService {
       await commitSteamImport(this.files(), this.getClientDirectory(), stage, backup, protectedNames,
         async (path: string): Promise<void> => { await this.normalizeLibraryFolders(path); });
       this.committing = false;
+      this.reloadConfiguration();
       this.fingerprint = '';
       await this.scan();
       this.notify('Steam 导入完成', 100);

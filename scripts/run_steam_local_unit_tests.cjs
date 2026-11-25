@@ -29,6 +29,10 @@ assert.equal(argv.includes('-cef-force-gpu'), false);
 assert.deepEqual(Array.from(argv.slice(argv.indexOf('-applaunch'))), ['-applaunch','123','-force-d3d11','arg with spaces']);
 assert.equal(rules.steamLaunchArguments('install', '123', false).at(-1), 'steam://install/123');
 assert.equal(rules.steamLaunchArguments('open', '', true).includes('-cef-disable-gpu'), true);
+assert.deepEqual(Array.from(rules.steamLaunchArguments('open', '', false, [], 'library', true)),
+  ['-no-cef-sandbox', '-cef-force-gpu', '-startlibrary', 'steam://open/games']);
+assert.deepEqual(Array.from(rules.steamLaunchArguments('play', '2868840', true, ['--rendering-driver', 'opengl3'],
+  'library', true)), ['-no-cef-sandbox', '-cef-disable-gpu', '-silent', '-applaunch', '2868840', '--rendering-driver', 'opengl3']);
 assert.deepEqual(Array.from(rules.steamLaunchArguments('open', '', false).slice(-2)), ['-startlibrary', 'steam://open/games']);
 for (const [action, uri] of [['downloads','steam://open/downloads'], ['store','steam://store'],
   ['account','steam://open/settings/account'], ['bigPicture','steam://open/bigpicture'], ['desktop','steam://close/bigpicture']]) {
