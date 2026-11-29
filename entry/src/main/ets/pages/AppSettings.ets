@@ -41,7 +41,7 @@ import testNapi from 'libentry.so';
 import { APP_GRAPHICS_BACKEND_IDS, APP_OPENGL_BACKEND_CHOICES, APP_OPENGL_VIRGL_COMPAT, APP_OPENGL_VIRGL_33, normalizeAppGraphicsBackend,
   isVirglOpenGLCompatibility, resolveGraphicsBackend, graphicsBackendLabel, graphicsProfileButton,
   showVirglOpenGLCompatibility,
-  normalizeAppOpenGLBackend, openGLBackendLabel, supportsGpuBcUpload } from '../model/GraphicsBackendSettings';
+  normalizeAppOpenGLBackend, openGLBackendLabel, OPENGL_BACKEND_MOBILEGL, supportsGpuBcUpload } from '../model/GraphicsBackendSettings';
 import { InputProfileService } from '../service/InputProfileService';
 import { GameArtworkService } from '../service/GameArtworkService';
 import { BreakpointSystem, BreakpointType, isWideBreakpoint } from '../common/BreakpointSystem';
@@ -281,7 +281,7 @@ struct AppSettingsPage {
   @StorageLink('libraryTitleButtonInsetVp') private titleButtonInsetVp: number = 0;
   @State private app: AppDescriptor | null = null;
   @State private value: StoredAppSettings = createDefaultAppSettings('');
-  @State private mobileGLAvailable: boolean = true;
+  @State private mobileGLAvailable: boolean = false;
   @State private breakpoint: BreakpointType = 'lg';
   @State private titleContentTopInsetVp: number = 40;
   @State private navBarInsetVp: number = 0;
@@ -937,6 +937,7 @@ struct AppSettingsPage {
                     .border({ width: 1, color: normalizeAppOpenGLBackend(this.value.openGLBackend) === backend ?
                       skinColor('accent') : Color.Transparent })
                     .id('app-settings-opengl-' + backend)
+                    .enabled(backend !== OPENGL_BACKEND_MOBILEGL || this.mobileGLAvailable)
                     .onClick((): void => this.setOpenGLBackend(backend))
                 }, (backend: string): string => backend)
               }.width('100%')

@@ -1,11 +1,12 @@
 /** Persist intent, resolve inheritance only when launching a game. */
 export const GRAPHICS_BACKEND_DEFAULT = 'default';
+export const DEFAULT_GRAPHICS_BACKEND = 'virgl';
 export const APP_OPENGL_MOBILEGL = 'opengl_mobilegl';
 export const APP_OPENGL_MOBILEGL_VENUS = 'opengl_mobilegl_venus';
 export const OPENGL_BACKEND_AUTO = 'auto';
 export const OPENGL_BACKEND_MOBILEGL = 'mobilegl';
 export const OPENGL_BACKEND_VIRGL = 'virgl';
-export const OPENGL_BACKEND_CHOICES: string[] = [OPENGL_BACKEND_AUTO, OPENGL_BACKEND_MOBILEGL, OPENGL_BACKEND_VIRGL];
+export const OPENGL_BACKEND_CHOICES: string[] = [OPENGL_BACKEND_AUTO, OPENGL_BACKEND_VIRGL, OPENGL_BACKEND_MOBILEGL];
 export const APP_OPENGL_BACKEND_CHOICES: string[] = [GRAPHICS_BACKEND_DEFAULT].concat(OPENGL_BACKEND_CHOICES);
 export const VKD3D_VENUS = 'vkd3d_limited_500k';
 export const VKD3D_DIRECT = 'vkd3d_limited_500k_direct';
@@ -14,7 +15,7 @@ export const GRAPHICS_BACKEND_IDS: string[] = ['dxvk_1_10', 'dxvk_2_6', 'virgl',
 export const APP_OPENGL_SOFTPIPE = 'opengl_softpipe';
 export const APP_OPENGL_VIRGL_COMPAT = 'opengl_virgl_compat';
 export const APP_OPENGL_VIRGL_33 = 'opengl_virgl_33';
-export const GRAPHICS_PROFILE_IDS: string[] = ['dxvk_1_10', 'dxvk_2_6', 'virgl', 'zink', VKD3D_DIRECT];
+export const GRAPHICS_PROFILE_IDS: string[] = ['virgl', 'dxvk_1_10', 'dxvk_2_6', 'zink', VKD3D_DIRECT];
 export const APP_GRAPHICS_BACKEND_IDS: string[] = [GRAPHICS_BACKEND_DEFAULT].concat(
   GRAPHICS_PROFILE_IDS, [APP_OPENGL_VIRGL_COMPAT]);
 
@@ -32,7 +33,7 @@ export function showVirglOpenGLCompatibility(gpu: string, selected: string, mobi
 }
 
 export function normalizeGraphicsBackend(value: string): string {
-  return GRAPHICS_BACKEND_IDS.includes(value) ? value : 'dxvk_1_10';
+  return GRAPHICS_BACKEND_IDS.includes(value) ? value : DEFAULT_GRAPHICS_BACKEND;
 }
 
 export function normalizeAppGraphicsBackend(value: string): string {
@@ -51,9 +52,9 @@ export function normalizeAppOpenGLBackend(value: string | undefined): string {
 
 export function openGLBackendLabel(value: string): string {
   switch (value) {
-    case OPENGL_BACKEND_MOBILEGL: return 'MobileGL';
-    case OPENGL_BACKEND_VIRGL: return 'VirGL';
     case OPENGL_BACKEND_AUTO: return '自动';
+    case OPENGL_BACKEND_MOBILEGL: return 'MobileGL';
+    case OPENGL_BACKEND_VIRGL: return 'VirGL（GLES 兼容）';
     default: return '跟随系统';
   }
 }
@@ -63,7 +64,8 @@ export function resolveOpenGLBackend(system: string, app: string | undefined, gr
     return GRAPHICS_BACKEND_DEFAULT;
   }
   const selected = normalizeAppOpenGLBackend(app);
-  return selected === GRAPHICS_BACKEND_DEFAULT ? normalizeOpenGLBackend(system) : selected;
+  const backend = selected === GRAPHICS_BACKEND_DEFAULT ? normalizeOpenGLBackend(system) : selected;
+  return backend === OPENGL_BACKEND_AUTO ? OPENGL_BACKEND_VIRGL : backend;
 }
 
 export function supportsMobileGLVulkan(apiVersion: number): boolean {

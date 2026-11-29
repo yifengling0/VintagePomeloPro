@@ -47,7 +47,8 @@ import {
 import { ThemeSettingsService } from '../service/ThemeSettingsService';
 import { EngineStateListener, WineEngineService } from '../service/WineEngineService';
 import { graphicsBackendLabel, graphicsProfileButton, normalizeGraphicsBackend, openGLBackendLabel,
-  OPENGL_BACKEND_AUTO, OPENGL_BACKEND_CHOICES, VKD3D_DIRECT } from '../model/GraphicsBackendSettings';
+  DEFAULT_GRAPHICS_BACKEND, OPENGL_BACKEND_AUTO, OPENGL_BACKEND_CHOICES, OPENGL_BACKEND_MOBILEGL,
+  VKD3D_DIRECT } from '../model/GraphicsBackendSettings';
 import { GamepadManager } from '../service/GamepadManager';
 import { HostWindowTasks } from '../service/HostWindowTasks';
 import { SteamClientService } from '../service/SteamClientService';
@@ -304,8 +305,9 @@ struct SystemSettingsPage {
   // host GPU 名称 + DXVK2.6 支持判定 (马良 920 以下不支持, 经 testNapi.getHostGpuName)
   @State private gpuSupportDxvk26: boolean = true;
   // 渲染模式 (dxvk_1_10/dxvk_2_6/virgl): @State 保证按钮选中态即时刷新
-  @State private renderMode: string = 'dxvk_1_10';
+  @State private renderMode: string = DEFAULT_GRAPHICS_BACKEND;
   @State private openGLBackend: string = OPENGL_BACKEND_AUTO;
+  @State private mobileGLAvailable: boolean = false;
   @State private savingOpenGLBackend: boolean = false;
   @State private dxvkDepthD32: boolean = false;
   @State private fontImporting: boolean = false;
@@ -409,8 +411,11 @@ struct SystemSettingsPage {
     this.dxvkDepthD32 = AppSettingsStore.getInstance().getDxvkDepthD32();
     this.renderMode = AppSettingsStore.getInstance().getRenderMode()
       || AppStorage.get<string>('winehua.render.mode')
-      || 'dxvk_1_10';
+      || DEFAULT_GRAPHICS_BACKEND;
     this.openGLBackend = AppSettingsStore.getInstance().getOpenGLBackend();
+    void WineEngineService.getInstance().canSelectMobileGL(true).then((available: boolean): void => {
+      this.mobileGLAvailable = available;
+    });
     this.startHubPoll();
   }
 
@@ -1079,12 +1084,12 @@ struct SystemSettingsPage {
     }
   }
 
-  /** 渲染模式: dxvk_1_10 / dxvk_2_6 / virgl。默认 1.10；2.6 仅 920+ 可选（实验）。 */
+  /** 切换渲染组合后重启 Wine 会话。 */
   private updateRenderMode(mode: string): void {
     const selected = normalizeGraphicsBackend(mode);
     const current = AppSettingsStore.getInstance().getRenderMode()
       || AppStorage.get<string>('winehua.render.mode')
-      || 'dxvk_1_10';
+      || DEFAULT_GRAPHICS_BACKEND;
     if (current === selected) return;
     this.renderMode = selected;
     promptAction.showToast({ message: '渲染模式已切换，正在重启引擎…' });
@@ -1701,7 +1706,8 @@ struct SystemSettingsPage {
   }
 
   @Builder
-  private EngineOption(label: string, selected: boolean, optionId: string, action: () => void) {
+  private EngineOption(label: string, selected: boolean, optionId: string, action: () => void,
+    enabled: boolean = true) {
     Button(label)
       .layoutWeight(1).height(44).borderRadius(14)
       .fontSize(13).fontWeight(selected ? FontWeight.Medium : FontWeight.Regular)
@@ -1709,6 +1715,7 @@ struct SystemSettingsPage {
       .fontColor(skinColor('text_primary'))
       .border({ width: 1, color: selected ? skinColor('accent') : Color.Transparent })
       .id(optionId)
+      .enabled(enabled)
       .onClick(action)
   }
 
@@ -2417,16 +2424,18 @@ struct SystemSettingsPage {
           Text('默认渲染后端').fontSize(12).fontWeight(FontWeight.Medium)
             .fontColor(skinColor('text_secondary')).width('100%')
           Row({ space: 6 }) {
+            this.RenderModeChip('VirGL', 'virgl')
             this.RenderModeChip('DXVK 1.10', 'dxvk_1_10')
             if (this.gpuSupportDxvk26) {
               this.RenderModeChip('DXVK 2.6（实验）', 'dxvk_2_6')
             }
-            this.RenderModeChip('VirGL', 'virgl')
           }.width('100%')
           Row({ space: 6 }) {
             this.RenderModeChip('Zink', 'zink')
             this.RenderModeChip(graphicsBackendLabel(VKD3D_DIRECT), VKD3D_DIRECT)
           }.width('100%')
+          Text('VirGL 使用 GLES 渲染 D3D9，D3D11 使用 DXVK 1.10。选择 DXVK 1.10 时，32 位 D3D9 优先使用 DXVK9。')
+            .fontSize(11).fontColor(skinColor('text_secondary')).width('100%')
           Text('DXVK 2.6 同时启用 DX12。选择「DX12 自动」可优先走直通，当前设备或显示模式不支持时使用 Venus。')
             .fontSize(11).fontColor(skinColor('text_secondary')).width('100%')
           Text('游戏卡片可覆盖默认设置。切换渲染组合需要重启 Wine，会关闭运行中的 Windows 程序。')
@@ -2437,10 +2446,12 @@ struct SystemSettingsPage {
           Row({ space: 8 }) {
             ForEach(OPENGL_BACKEND_CHOICES, (backend: string) => {
               this.EngineOption(openGLBackendLabel(backend), this.openGLBackend === backend,
-                'wine-opengl-' + backend, (): void => { void this.updateOpenGLBackend(backend); })
+                'wine-opengl-' + backend, (): void => { void this.updateOpenGLBackend(backend); },
+                backend !== OPENGL_BACKEND_MOBILEGL ||
+                (this.mobileGLAvailable && this.settings.wineDisplayRoute !== 'x11'))
             }, (backend: string): string => backend)
           }.width('100%')
-          Text('MobileGL 不可用时使用 Wine 内建 OpenGL。Zink 和旧版 OpenGL 兼容配置使用各自的后端。')
+          Text('自动使用 VirGL 的 OpenGL ES 兼容路径。MobileGL 需要 Wayland 和通过 Vulkan 1.3 检测，不可用时回退到 Wine 内建 OpenGL。')
             .fontSize(11).fontColor(skinColor('text_secondary')).width('100%')
 
           if (graphicsProfileButton(this.renderMode) === 'dxvk_1_10' || this.renderMode === 'virgl') {

@@ -24,9 +24,9 @@ import {
   resolveWineCpuEnvironment
 } from '../model/AppModels';
 import { AppSettingsStore } from './AppSettingsStore';
-import { APP_OPENGL_MOBILEGL, APP_OPENGL_MOBILEGL_VENUS, APP_OPENGL_SOFTPIPE, APP_OPENGL_VIRGL_COMPAT,
-  isMobileGLBackend, isVirglOpenGLCompatibility, isVkd3dBackend, normalizeAppGraphicsBackend,
-  GRAPHICS_BACKEND_DEFAULT, OPENGL_BACKEND_AUTO, OPENGL_BACKEND_MOBILEGL, OPENGL_BACKEND_VIRGL,
+import { APP_OPENGL_MOBILEGL, APP_OPENGL_MOBILEGL_VENUS, APP_OPENGL_SOFTPIPE,
+  isVirglOpenGLCompatibility, isVkd3dBackend, normalizeAppGraphicsBackend,
+  DEFAULT_GRAPHICS_BACKEND, GRAPHICS_BACKEND_DEFAULT, OPENGL_BACKEND_VIRGL,
   resolveAppOpenGLEnvironment, resolveGraphicsBackend, resolveOpenGLBackend, supportsMobileGLVulkan } from '../model/GraphicsBackendSettings';
 import { WineWindowManager } from './WineWindowManager';
 import { WineUpgradeGuard, WINE_UPGRADE_RESET_MESSAGE } from './WineUpgradeGuard';
@@ -1105,7 +1105,7 @@ export class WineEngineService {
   private selectedGraphicsMode(): string {
     const stored = AppSettingsStore.getInstance().getRenderMode();
     return resolveGraphicsBackend(stored.length > 0 ? stored :
-      (AppStorage.get<string>('winehua.render.mode') ?? 'dxvk_1_10'), this.appGraphicsBackend);
+      (AppStorage.get<string>('winehua.render.mode') ?? DEFAULT_GRAPHICS_BACKEND), this.appGraphicsBackend);
   }
 
   private selectedD3DBackend(): string {
@@ -1152,11 +1152,6 @@ export class WineEngineService {
     return this.hostGraphicsBackend;
   }
 
-  private usesMobileGL(mode: string): boolean {
-    return mode === 'dxvk_1_10' || mode === 'dxvk_2_6' || mode === 'dxvk9' ||
-      isVkd3dBackend(mode) || isMobileGLBackend(mode);
-  }
-
   async resolveOpenGLLaunchEnvironment(executable: string, appBackend?: string): Promise<string[]> {
     if (isWineDesktopProgram(executable)) return [];
     const store = AppSettingsStore.getInstance();
@@ -1164,24 +1159,18 @@ export class WineEngineService {
     const selected = resolveOpenGLBackend(store.getOpenGLBackend(), appBackend, mode);
     if (selected === GRAPHICS_BACKEND_DEFAULT) return [];
 
-    const auto = selected === OPENGL_BACKEND_AUTO;
-    if (auto && !this.usesMobileGL(mode)) return [];
     const builtin = ['WINEHUA_MOBILEGL=0', 'WINEHUA_MOBILEGL_X86=0', 'WINEDLLOVERRIDES=opengl32=b'];
     if (selected === OPENGL_BACKEND_VIRGL) return builtin;
-
-    const fallback = auto ? resolveAppOpenGLEnvironment(APP_OPENGL_VIRGL_COMPAT) : builtin;
-    if (store.getGlobalSettings().wineDisplayRoute === 'x11' || !await this.canSelectMobileGL(true)) return fallback;
+    if (store.getGlobalSettings().wineDisplayRoute === 'x11' || !await this.canSelectMobileGL(true)) return builtin;
 
     try {
       const mobileGL = this.prepareMobileGLEnvironment();
-      if (mobileGL.length > 0) return auto ? fallback.concat(mobileGL) : mobileGL;
+      if (mobileGL.length > 0) return mobileGL;
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'MobileGL payload unavailable: %{public}s', JSON.stringify(error));
     }
-    if (selected === OPENGL_BACKEND_MOBILEGL) {
-      hilog.warn(DOMAIN, TAG, 'MobileGL unavailable, using builtin OpenGL for %{public}s', executable);
-    }
-    return fallback;
+    hilog.warn(DOMAIN, TAG, 'MobileGL unavailable, using builtin OpenGL for %{public}s', executable);
+    return builtin;
   }
 
   private ensureProductDirectCapability(): Promise<boolean> {

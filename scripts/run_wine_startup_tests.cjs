@@ -118,12 +118,12 @@ const watchdog=setTimeout(()=>{console.error("Unresolved startup test");process.
     assert.equal(backend,'dxvk_modern_2_6');
     let launch;
     f.napi.runWineExe=(...args)=>{launch=args[8];return {pid:42,sessionId:'test',reused:false};};
-    f.s.launchExecutable('C:/game.exe', [], '', await f.s.resolveOpenGLLaunchEnvironment('C:/game.exe'));
+    f.s.launchExecutable('C:/game.exe', [], '', await f.s.resolveOpenGLLaunchEnvironment('C:/game.exe', 'mobilegl'));
     assert(launch.includes('WINEHUA_MOBILEGL_X86=1'));
     assert(launch.includes('WINEHUA_MOBILEGL=0'));
-    assert(launch.includes('MESA_GL_VERSION_OVERRIDE=3.2FC'));
+    assert(!launch.some(line=>line.startsWith('MESA_GL_VERSION_OVERRIDE=')));
   });
-  await test('Vulkan below 1.3 uses VirGL compatibility for automatic OpenGL',async()=>{
+  await test('An explicit MobileGL request falls back to builtin OpenGL below Vulkan 1.3',async()=>{
     const f=fixture();
     f.s.hasMobileGLPayload=()=>true;
     f.napi.runDirectVulkanInlineProbe=async()=>({status:'PASS',apiVersion:4202496,
@@ -132,11 +132,12 @@ const watchdog=setTimeout(()=>{console.error("Unresolved startup test");process.
     let launch;
     f.napi.runWineExe=(...args)=>{launch=args[8];return {pid:42,sessionId:'test',reused:false};};
     assert.equal(await f.start(),true);
-    const autoOpenGL = await f.s.resolveOpenGLLaunchEnvironment('C:/game.exe');
-    f.s.launchExecutable('C:/game.exe', [], '', autoOpenGL);
-    assert(launch.includes('MESA_GL_VERSION_OVERRIDE=3.2FC'));
-    assert(!launch.some(line=>line.startsWith('WINEHUA_MOBILEGL')));
-    f.s.launchExecutable('C:/game.exe', [], '', autoOpenGL.concat(graphicsExports.resolveAppOpenGLEnvironment(
+    const fallbackOpenGL = await f.s.resolveOpenGLLaunchEnvironment('C:/game.exe', 'mobilegl');
+    f.s.launchExecutable('C:/game.exe', [], '', fallbackOpenGL);
+    assert(launch.includes('WINEDLLOVERRIDES=opengl32=b'));
+    assert(launch.includes('WINEHUA_MOBILEGL=0'));
+    assert(!launch.some(line=>line.startsWith('MESA_GL_VERSION_OVERRIDE=')));
+    f.s.launchExecutable('C:/game.exe', [], '', fallbackOpenGL.concat(graphicsExports.resolveAppOpenGLEnvironment(
       graphicsExports.APP_OPENGL_VIRGL_33)));
     assert.equal(launch.filter(line=>line.startsWith('MESA_GL_VERSION_OVERRIDE=')).at(-1),
       'MESA_GL_VERSION_OVERRIDE=3.3FC');

@@ -2,7 +2,7 @@ import { normalizeGameModeOverride, normalizeGameModeSettings } from '../model/G
 import preferences from '@ohos.data.preferences';
 import { normalizePerformanceHud } from '../model/PerformanceHudSettings';
 import { normalizeAppGraphicsBackend, normalizeAppOpenGLBackend, normalizeGraphicsBackend,
-  normalizeOpenGLBackend, OPENGL_BACKEND_AUTO } from '../model/GraphicsBackendSettings';
+  normalizeOpenGLBackend, DEFAULT_GRAPHICS_BACKEND, OPENGL_BACKEND_AUTO } from '../model/GraphicsBackendSettings';
 import { common } from '@kit.AbilityKit';
 import { DeviceCapabilityPolicy } from '../common/DeviceCapabilityPolicy';
 import {
@@ -95,7 +95,7 @@ export class AppSettingsStore {
   private bentoOrder: string[] = [];
   private bentoWriteChain: Promise<void> = Promise.resolve();
   private libraryPath: string = '';
-  private renderMode: string = 'dxvk_1_10';
+  private renderMode: string = DEFAULT_GRAPHICS_BACKEND;
   private openGLBackend: string = OPENGL_BACKEND_AUTO;
   private dxvkDepthD32: boolean = false;
   private gpuBcUploadBuilt: boolean = false;
@@ -189,7 +189,6 @@ export class AppSettingsStore {
     if (value === 'dxvk_legacy') {
       return 'dxvk_1_10';
     }
-    // 旧版 "auto" 与未知值一律落到 1.10，不再按 GPU 自动挑 2.6。
     return normalizeGraphicsBackend(value);
   }
 
@@ -218,7 +217,7 @@ export class AppSettingsStore {
       return;
     }
     this.openGLBackend = normalizeOpenGLBackend(this.store.getSync(OPENGL_BACKEND_KEY, OPENGL_BACKEND_AUTO) as string);
-    const raw = this.store.getSync(RENDER_MODE_KEY, 'dxvk_1_10') as string;
+    const raw = this.store.getSync(RENDER_MODE_KEY, DEFAULT_GRAPHICS_BACKEND) as string;
     this.renderMode = this.normalizeRenderMode(raw);
     this.publishRenderMode(this.renderMode);
     if (raw !== this.renderMode) {

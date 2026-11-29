@@ -26,15 +26,17 @@ assert.equal(policy.resolveGraphicsBackend('virgl', 'default'), 'virgl');
 assert.equal(policy.resolveGraphicsBackend('dxvk_1_10', 'virgl'), 'virgl');
 assert.equal(policy.resolveGraphicsBackend('virgl', 'dxvk_2_6'), 'dxvk_2_6');
 assert.equal(policy.resolveGraphicsBackend('virgl', 'corrupt'), 'virgl');
-assert.equal(policy.resolveGraphicsBackend('corrupt', 'default'), 'dxvk_1_10');
+assert.equal(policy.resolveGraphicsBackend('corrupt', 'default'), 'virgl');
+assert.equal(policy.resolveGraphicsBackend('auto', 'default'), 'virgl');
+assert.equal(policy.resolveGraphicsBackend('dxvk_1_10', 'default'), 'dxvk_1_10');
 assert.equal(policy.resolveGraphicsBackend('zink', 'default'), 'zink');
 assert.equal(policy.resolveGraphicsBackend('virgl', 'dxvk9'), 'dxvk9');
 assert.equal(policy.resolveGraphicsBackend('zink', policy.APP_OPENGL_VIRGL_COMPAT), policy.APP_OPENGL_VIRGL_COMPAT);
-assert.equal(policy.normalizeGraphicsBackend(policy.APP_OPENGL_VIRGL_COMPAT), 'dxvk_1_10');
+assert.equal(policy.normalizeGraphicsBackend(policy.APP_OPENGL_VIRGL_COMPAT), 'virgl');
 assert.deepEqual(Array.from(policy.resolveAppOpenGLEnvironment(policy.APP_OPENGL_VIRGL_COMPAT)),
   ['MESA_GL_VERSION_OVERRIDE=3.2FC', 'MESA_GLSL_VERSION_OVERRIDE=150']);
 assert.equal(policy.resolveGraphicsBackend('virgl', policy.APP_OPENGL_VIRGL_33), policy.APP_OPENGL_VIRGL_33);
-assert.equal(policy.normalizeGraphicsBackend(policy.APP_OPENGL_VIRGL_33), 'dxvk_1_10');
+assert.equal(policy.normalizeGraphicsBackend(policy.APP_OPENGL_VIRGL_33), 'virgl');
 assert.equal(policy.APP_GRAPHICS_BACKEND_IDS.includes(policy.APP_OPENGL_VIRGL_33), false);
 assert.equal(policy.isVirglOpenGLCompatibility(policy.APP_OPENGL_VIRGL_33), true);
 assert.deepEqual(Array.from(policy.resolveAppOpenGLEnvironment(policy.APP_OPENGL_VIRGL_33)),
@@ -53,8 +55,12 @@ old.openGLBackend = 'virgl';
 assert.equal(models.cloneAppSettings(JSON.parse(JSON.stringify(old))).openGLBackend, 'virgl');
 old.openGLBackend = 'invalid';
 assert.equal(models.cloneAppSettings(old).openGLBackend, 'default');
-assert.equal(policy.resolveOpenGLBackend('invalid', undefined, 'dxvk_1_10'), 'auto');
-assert.equal(policy.resolveOpenGLBackend('virgl', 'auto', 'dxvk_1_10'), 'auto');
+assert.equal(policy.resolveOpenGLBackend('invalid', undefined, 'dxvk_1_10'), 'virgl');
+assert.equal(policy.normalizeOpenGLBackend(undefined), 'auto');
+assert.equal(policy.resolveOpenGLBackend('auto', 'default', 'virgl'), 'virgl');
+assert.equal(policy.resolveOpenGLBackend('auto', 'mobilegl', 'virgl'), 'mobilegl');
+assert.equal(policy.resolveOpenGLBackend('mobilegl', 'auto', 'dxvk_1_10'), 'virgl');
+assert.equal(policy.resolveOpenGLBackend('mobilegl', 'default', 'dxvk_1_10'), 'mobilegl');
 assert.equal(policy.resolveOpenGLBackend('mobilegl', 'default', 'zink'), 'default');
 assert.equal(policy.resolveOpenGLBackend('mobilegl', 'auto', policy.APP_OPENGL_VIRGL_33), 'default');
 old.steamOpenGL33 = true;
@@ -85,7 +91,7 @@ const compiled = ts.transpileModule(program, {
   reportDiagnostics: true,
 });
 assert.equal(compiled.diagnostics.length, 0);
-let system = 'dxvk_1_10';
+let system = '';
 let openGL = 'auto';
 let displayRoute = 'wayland';
 const context = {exports: {}, ...policy, DOMAIN: 0, TAG: 'test',
@@ -97,10 +103,12 @@ const context = {exports: {}, ...policy, DOMAIN: 0, TAG: 'test',
   isWineDesktopProgram: executable => executable === 'explorer',
   AppStorage: {get: () => undefined, setOrCreate: () => {}},
   testNapi: {getHostGpuName: () => 'Maleoon 910'},
-  hilog: {info: () => {}},
+  hilog: {info: () => {}, warn: () => {}},
 };
 vm.runInNewContext(compiled.outputText, context);
 const engine = new context.exports.Engine();
+assert.equal(engine.selectHostGraphicsBackendForExecutable('game-a.exe'), 'dxvk_legacy');
+system = 'dxvk_1_10';
 assert.equal(engine.selectHostGraphicsBackendForExecutable('game-a.exe', 'virgl'), 'dxvk_legacy');
 assert.equal(engine.selectHostGraphicsBackendForExecutable('game-a.exe', policy.APP_OPENGL_VIRGL_COMPAT), 'wined3d');
 assert.equal(engine.selectHostGraphicsBackendForExecutable('game-a.exe', policy.APP_OPENGL_VIRGL_33), 'wined3d');
@@ -111,15 +119,12 @@ assert.equal(engine.selectHostGraphicsBackendForExecutable('game-a.exe', 'dxvk_1
 assert.equal(engine.selectHostGraphicsBackendForExecutable('game-a.exe', 'dxvk_2_6'), 'dxvk_legacy_d3d9');
 assert.equal(engine.selectHostGraphicsBackendForExecutable('game-b.exe', 'invalid'), 'dxvk_legacy');
 assert.deepEqual(Array.from(policy.GRAPHICS_PROFILE_IDS),
-  ['dxvk_1_10', 'dxvk_2_6', 'virgl', 'zink', policy.VKD3D_DIRECT]);
+  ['virgl', 'dxvk_1_10', 'dxvk_2_6', 'zink', policy.VKD3D_DIRECT]);
 assert.equal(policy.graphicsProfileButton('dxvk9'), 'dxvk_1_10');
 assert.equal(policy.showVirglOpenGLCompatibility('Maleoon 910', 'default'), true);
 assert.equal(policy.showVirglOpenGLCompatibility('Maleoon 935', 'default'), false);
 assert.equal(policy.showVirglOpenGLCompatibility('Maleoon 935', 'default', false), true);
 assert.equal(policy.showVirglOpenGLCompatibility('Maleoon 935', policy.APP_OPENGL_VIRGL_33), true);
-assert.equal(engine.usesMobileGL('dxvk_2_6'), true);
-assert.equal(engine.usesMobileGL('virgl'), false);
-assert.equal(engine.usesMobileGL('zink'), false);
 context.testNapi.getHostGpuName = () => 'Maleoon 935';
 assert.equal(engine.selectHostGraphicsBackendForExecutable('game-a.exe', 'dxvk_2_6'), 'dxvk_modern_2_6');
 assert.equal(engine.selectHostGraphicsBackendForExecutable('dx12.exe', policy.VKD3D_DIRECT), policy.VKD3D_DIRECT);
@@ -136,9 +141,12 @@ for (const backend of ['dxvk9', 'zink', policy.APP_OPENGL_VIRGL_COMPAT, policy.A
 async function checkOpenGLLaunch() {
   const native = ['WINEHUA_MOBILEGL=1', 'WINEHUA_MOBILEGL_X86=1', 'WINEDLLOVERRIDES=opengl32=n,b'];
   const builtin = ['WINEHUA_MOBILEGL=0', 'WINEHUA_MOBILEGL_X86=0', 'WINEDLLOVERRIDES=opengl32=b'];
-  const compat = Array.from(policy.resolveAppOpenGLEnvironment(policy.APP_OPENGL_VIRGL_COMPAT));
   let available = true;
-  engine.canSelectMobileGL = async () => available;
+  let probes = 0;
+  engine.canSelectMobileGL = async () => {
+    probes++;
+    return available;
+  };
   engine.prepareMobileGLEnvironment = () => native;
   const resolve = async (backend, executable = 'cad.exe') =>
     Array.from(await engine.resolveOpenGLLaunchEnvironment(executable, backend));
@@ -146,30 +154,34 @@ async function checkOpenGLLaunch() {
   system = 'dxvk_2_6';
   openGL = 'auto';
   assert.equal(engine.selectHostGraphicsBackendForExecutable('cad.exe'), 'dxvk_modern_2_6');
-  assert.deepEqual(await resolve(), compat.concat(native));
+  assert.deepEqual(await resolve(), builtin);
   assert.deepEqual(await resolve('virgl'), builtin);
   assert.equal(engine.selectedD3DBackend(), 'dxvk_modern_2_6');
-  assert.deepEqual(await resolve(), compat.concat(native));
+  assert.deepEqual(await resolve(), builtin);
+  assert.equal(probes, 0);
 
   openGL = 'virgl';
   assert.deepEqual(await resolve(), builtin);
-  assert.deepEqual(await resolve('auto'), compat.concat(native));
+  assert.deepEqual(await resolve('auto'), builtin);
+  assert.deepEqual(await resolve('mobilegl'), native);
   assert.deepEqual(await resolve('mobilegl', 'explorer'), []);
 
   displayRoute = 'x11';
   assert.deepEqual(await resolve('mobilegl'), builtin);
-  assert.deepEqual(await resolve('auto'), compat);
+  assert.deepEqual(await resolve('auto'), builtin);
   displayRoute = 'wayland';
   available = false;
   assert.deepEqual(await resolve('mobilegl'), builtin);
-  assert.deepEqual(await resolve('auto'), compat);
+  assert.deepEqual(await resolve('auto'), builtin);
 
   available = true;
   openGL = 'mobilegl';
   system = 'virgl';
   assert.equal(engine.selectHostGraphicsBackendForExecutable('cad.exe'), 'dxvk_legacy');
   assert.deepEqual(await resolve(), native);
-  assert.deepEqual(await resolve('auto'), []);
+  assert.deepEqual(await resolve('auto'), builtin);
+  engine.prepareMobileGLEnvironment = () => [];
+  assert.deepEqual(await resolve(), builtin);
   assert.equal(engine.selectHostGraphicsBackendForExecutable('cad.exe', 'zink'), 'wined3d_zink');
   assert.deepEqual(await resolve(), []);
 }
