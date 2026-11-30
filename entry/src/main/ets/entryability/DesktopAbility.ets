@@ -29,11 +29,13 @@ export default class DesktopAbility extends UIAbility {
   private windowResizeGeneration: number = 0;
   private desktopOrientation: ScreenOrientationSetting = ScreenOrientationSetting.SENSOR_LANDSCAPE;
   private lastAppliedWindowMode: string = '';
-  private immersiveMaximized: boolean = false;
+  private fullscreenRequestPending: boolean = false;
   private vdStatusAttached: boolean = false;
   private pcModeListener: () => void = () => {
-    if (this.foreground) this.attachInputOverlay();
-    if (this.mainWindow) void this.applyDesktopWindowMode(this.mainWindow).catch((error: Error) => {
+    if (!this.mainWindow || !this.lastAppliedWindowMode) return;
+    void this.applyDesktopWindowMode(this.mainWindow).then((): void => {
+      if (this.foreground) this.attachInputOverlay();
+    }).catch((error: Error) => {
       hilog.warn(DOMAIN, TAG, 'PC mode window update failed: %{public}s', JSON.stringify(error));
     });
   };
@@ -99,9 +101,10 @@ export default class DesktopAbility extends UIAbility {
       }
       hilog.info(DOMAIN, TAG, '[DWA] loadContent OK tl=%{public}d', this.toplevelId);
 
-      this.immersiveMaximized = false;
+      this.fullscreenRequestPending = false;
       this.vdStatusAttached = false;
       AppStorage.setOrCreate('vdImmersive', false);
+      AppStorage.setOrCreate('vdTitleBarInsetVp', 0);
 
       // 沉浸模式: 全屏 + 隐藏状态栏和导航栏
       void this.finishDesktopWindowSetup(windowStage);
@@ -153,10 +156,9 @@ export default class DesktopAbility extends UIAbility {
    * keeps the window inside the system inset so corners and bars stay visible.
    */
   private async applyDesktopWindowMode(target: window.Window): Promise<void> {
-    // PC 虚拟桌面 (VIRTUAL): 独立窗口承载 Wine 桌面 — 保留系统标题栏,
-    // 默认浮动 (可拖动/缩放/最小化/关闭), 与上游 VirtualDesktopAbility 同语义。
-    // 用户可自行最大化 → 沉浸全屏 (maximize 时系统隐藏标题栏, renderer letterbox
-    // 等比呈现, 无需 ArkTS 额外动作)。全屏布局/安全区仅 tablet 桌面生效。
+    const mode = AppSettingsStore.getInstance().getGlobalSettings().desktopWindowMode
+      ?? DesktopWindowMode.FULLSCREEN;
+    const requestedMode = this.requestedWindowMode();
     if (this.isPcVirtualDesktop()) {
       try {
         await target.setWindowLayoutFullScreen(false);
@@ -164,26 +166,31 @@ export default class DesktopAbility extends UIAbility {
           target.setWindowTitle('Wine 桌面');
         } catch (_) {
         }
-        // 保留系统标题栏，收起或关闭虚拟输入栏时可从系统顶边热区还原。
+        try { target.setWindowDecorVisible(true); } catch (_) {}
+        try { target.setWindowTitleButtonVisible(true, true, true); } catch (_) {}
         await Promise.all([
           target.setSpecificSystemBarEnabled('status', false),
           target.setSpecificSystemBarEnabled('navigationIndicator', false)
         ]);
         await target.setWindowBackgroundColor('#000000');
         this.attachVirtualDesktopStatus(target);
-        const mode = AppSettingsStore.getInstance().getGlobalSettings().desktopWindowMode;
-        if (mode !== DesktopWindowMode.FLOATING) await this.requestImmersive(target);
-        hilog.info(DOMAIN, TAG, '[DWA] pc-virtual window mode=%{public}s', mode ?? DesktopWindowMode.FULLSCREEN);
+        if (this.isPcVirtualDesktop() &&
+          (DeviceCapabilityPolicy.isTabletPcMode() || mode === DesktopWindowMode.FULLSCREEN)) {
+          await this.requestImmersive(target);
+        } else if (AppStorage.get<boolean>('vdImmersive')) {
+          await WineWindowManager.getInstance().exitImmersiveFullscreen(target, true);
+        }
+        hilog.info(DOMAIN, TAG, '[DWA] pc-virtual window mode=%{public}s', mode);
       } catch (e) {
         hilog.warn(DOMAIN, TAG, '[DWA] pc-virtual immersive setup partial: %{public}s',
           JSON.stringify(e));
       }
-      this.lastAppliedWindowMode = this.requestedWindowMode();
+      this.lastAppliedWindowMode = requestedMode;
       hilog.info(DOMAIN, TAG, '[DWA] pc virtual desktop host configured');
       return;
     }
-    const mode = AppSettingsStore.getInstance().getGlobalSettings().desktopWindowMode
-      ?? DesktopWindowMode.FULLSCREEN;
+    AppStorage.setOrCreate('vdImmersive', false);
+    AppStorage.setOrCreate('vdTitleBarInsetVp', 0);
     this.lastAppliedWindowMode = mode;
     if (mode === DesktopWindowMode.SAFE_AREA) {
       // 切边模式同样隐藏系统标题栏并让桌面铺满: 保留系统栏会把可见区
@@ -254,7 +261,9 @@ export default class DesktopAbility extends UIAbility {
       ?? DesktopWindowMode.FULLSCREEN;
     AppStorage.setOrCreate('desktopWindowMode', currentMode);
     if (this.requestedWindowMode() !== this.lastAppliedWindowMode && this.mainWindow) {
-      this.applyDesktopWindowMode(this.mainWindow).catch((error: Error) => {
+      this.applyDesktopWindowMode(this.mainWindow).then((): void => {
+        if (this.foreground) this.attachInputOverlay();
+      }).catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, '[DWA] re-apply window mode failed: %{public}s', JSON.stringify(error));
       });
     }
@@ -301,6 +310,7 @@ export default class DesktopAbility extends UIAbility {
       WineWindowManager.getInstance().markDesktopAbilityStopped(this.toplevelId);
       WineWindowManager.getInstance().unregisterDesktopAbility();
       AppStorage.setOrCreate('pcDesktopWindowControls', false);
+      AppStorage.setOrCreate('vdTitleBarInsetVp', 0);
       // 关闭 ArkTS 宿主并不等于关闭 Wine explorer。保留 desktop root 后，
       // 应用库中的“Wine 桌面”卡片可以重新拉起同一会话和渲染 surface。
       WineWindowManager.getInstance().unregisterAbility(this.toplevelId);
@@ -314,40 +324,48 @@ export default class DesktopAbility extends UIAbility {
   }
 
   /**
-   * PC 虚拟桌面最大化后进入沉浸全屏，系统状态驱动工具栏图标。
+   * 系统窗口状态驱动工具栏全屏图标。
    * WindowStatusType: 1=FULL_SCREEN 2=MAXIMIZE 4=FLOATING。
    */
   private attachVirtualDesktopStatus(target: window.Window): void {
     if (this.vdStatusAttached) return;
     this.vdStatusAttached = true;
-    target.on('windowStatusChange', (statusType: number) => {
-      hilog.info(DOMAIN, TAG, '[DWA] windowStatusChange status=%{public}d immersive=%{public}s',
-        statusType, this.immersiveMaximized ? 'yes' : 'no');
-      if (statusType === window.WindowStatusType.MAXIMIZE) {
-        if (!AppStorage.get<boolean>('vdRestoring')) void this.requestImmersive(target);
-      } else if (statusType === window.WindowStatusType.FULL_SCREEN) {
-        this.immersiveMaximized = true;
-        AppStorage.setOrCreate('vdImmersive', true);
-      } else {
-        this.immersiveMaximized = false;
-        AppStorage.setOrCreate('vdImmersive', false);
+    const onStatus = (statusType: number): void => {
+      const fullscreen = this.isPcVirtualDesktop() && statusType === window.WindowStatusType.FULL_SCREEN;
+      let titleInset = 0;
+      if (fullscreen) {
+        // The system title bar can appear over the fullscreen parent on hover.
+        // Leave its row out of both the rendered desktop and the input subwindow.
+        titleInset = 48;
+        try { titleInset = Math.max(titleInset, target.getWindowDecorHeight()); } catch (_) {}
+        try { target.setTitleAndDockHoverShown(true, true).catch(() => {}); } catch (_) {}
       }
-    });
+      AppStorage.setOrCreate('vdTitleBarInsetVp', titleInset);
+      AppStorage.setOrCreate('vdImmersive', fullscreen);
+      if (this.foreground) {
+        InputOverlayWindowCoordinator.getInstance().syncBounds().catch(() => {});
+      }
+      hilog.info(DOMAIN, TAG, '[DWA] windowStatusChange status=%{public}d immersive=%{public}s',
+        statusType, fullscreen ? 'yes' : 'no');
+    };
+    target.on('windowStatusChange', onStatus);
+    try { onStatus(target.getWindowStatus()); } catch (_) {}
   }
 
   private requestedWindowMode(): string {
     const mode = AppSettingsStore.getInstance().getGlobalSettings().desktopWindowMode
       ?? DesktopWindowMode.FULLSCREEN;
-    return DeviceCapabilityPolicy.usesManagedWineWindows() ? 'pc-' + mode : mode;
+    if (!DeviceCapabilityPolicy.usesManagedWineWindows()) return mode;
+    return 'pc-' + (DeviceCapabilityPolicy.isTabletPcMode() ? DesktopWindowMode.FULLSCREEN : mode);
   }
 
   private async requestImmersive(target: window.Window): Promise<void> {
-    if (this.immersiveMaximized) return;
-    this.immersiveMaximized = true; // in flight; the system FULL_SCREEN event publishes success
-    const accepted = await WineWindowManager.getInstance().enterImmersiveFullscreen(target, 0, true);
-    if (!accepted) {
-      this.immersiveMaximized = false;
-      AppStorage.setOrCreate('vdImmersive', false);
+    if (this.fullscreenRequestPending || AppStorage.get<boolean>('vdImmersive')) return;
+    this.fullscreenRequestPending = true;
+    try {
+      await WineWindowManager.getInstance().enterImmersiveFullscreen(target, 0, true);
+    } finally {
+      this.fullscreenRequestPending = false;
     }
   }
 
@@ -357,7 +375,8 @@ export default class DesktopAbility extends UIAbility {
 
   private async toggleDesktopFullscreen(): Promise<void> {
     const target = this.mainWindow;
-    if (!target || !this.foreground || !AppStorage.get<boolean>('pcDesktopWindowControls') ||
+    if (!target || !this.foreground || !this.isPcVirtualDesktop() ||
+      !AppStorage.get<boolean>('pcDesktopWindowControls') ||
       AppStorage.get<boolean>('vdRestoring')) return;
     if (!AppStorage.get<boolean>('vdImmersive')) {
       await this.requestImmersive(target);
@@ -386,20 +405,21 @@ export default class DesktopAbility extends UIAbility {
 
   private attachInputOverlay(): void {
     const pcVirtualDesktop = this.isPcVirtualDesktop();
-    AppStorage.setOrCreate('pcDesktopWindowControls', pcVirtualDesktop && !DeviceCapabilityPolicy.isTabletDevice());
+    AppStorage.setOrCreate('pcDesktopWindowControls', pcVirtualDesktop);
     // 独立 Wine 窗口继续由各自的窗口宿主处理输入。
     if (DeviceCapabilityPolicy.usesManagedWineWindows() && !pcVirtualDesktop) {
       InputOverlayWindowCoordinator.getInstance().detach('pc-desktop-uses-physical-input').catch(() => {});
       return;
     }
     if (!this.stage || !this.mainWindow) return;
+    if (pcVirtualDesktop && !this.lastAppliedWindowMode.startsWith('pc-')) return;
     const settings = AppSettingsStore.getInstance().getGlobalSettings();
     const rootId = WineWindowManager.getInstance().getDesktopRootId() || this.toplevelId;
     InputOverlayWindowCoordinator.getInstance().attach(
       this.stage, this.mainWindow, 'desktop-' + rootId, DisplayMode.DESKTOP, rootId,
       settings.desktopInputProfileId || 'default', settings.showVirtualControls, settings.controlOpacity,
       settings.virtualInputEnabled,
-      true).catch(() => {});
+      true, 'desktop', pcVirtualDesktop).catch(() => {});
   }
 
   private synchronizeDesktopWindow(width: number, height: number): void {

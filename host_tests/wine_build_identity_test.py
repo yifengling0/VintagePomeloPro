@@ -10,12 +10,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / 'scripts/wine_build_identity.py'
 sys.path.insert(0, str(ROOT / 'scripts'))
-from wine_build_identity import ordered_overlays
+from wine_build_identity import ordered_overlays, verify_production_overlay_lock
 
 # Exercise the actual production inventory without requiring submodules or SDK.
-production = ordered_overlays(ROOT)
-reviewed = json.loads((ROOT / 'docs/graphics/graphics-stack.lock.yaml').read_text())['managed_patches']['wine-valve']
-assert production == reviewed, 'production overlay order/content differs from the reviewed graphics lock'
+verify_production_overlay_lock(ROOT)
 
 
 def git(path, *args):

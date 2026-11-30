@@ -383,6 +383,13 @@ package_app() {
     local apps=() app
     mapfile -d '' apps < <(find "$WINEHUA/build/outputs/default" -maxdepth 1 -type f -name '*.app' -print0)
     [ "${#apps[@]}" -gt 0 ] || err "App missing after assembleApp"
+    local candidate_args=()
+    if [ -n "${SOURCE_BUILD_MANIFEST:-}" ]; then
+        candidate_args=(--source-build-manifest "$SOURCE_BUILD_MANIFEST")
+    fi
+    for app in "${apps[@]}"; do
+        python3 "$SCRIPT_DIR/check_runtime_components.py" --app "$app" "${candidate_args[@]}"
+    done
     if [ "$NATIVE_ARCH" = "arm64-v8a" ]; then
         for app in "${apps[@]}"; do
             python3 "$SCRIPT_DIR/prepare_windows_steam_offline.py" --verify-only \

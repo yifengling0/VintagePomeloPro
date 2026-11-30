@@ -7,6 +7,7 @@ import argparse, hashlib, io, json, re, subprocess
 from zipfile import ZipFile
 from pathlib import Path
 from dxvk_runtime_contract import validate_modern_source, validate_modern_runtime
+from wine_build_identity import verify_production_overlay_lock
 R=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
 p.add_argument('--virgl-source',type=Path)
@@ -32,8 +33,10 @@ for engine,rows in lock['managed_patches'].items():
     for row in rows:check(sha(R/row['path'])==row['sha256'],'overlay content '+row['path'])
     names=[row['path'] for row in rows]
     if engine=='wine-valve':
-        actual=re.findall(r'^ensure_wine_patch "\$SCRIPT_DIR/\.\./(patches/wine/[^"\n]+)"',read('scripts/build_wine.sh'),re.M)
-        check(actual==names,'effective Wine patch order/registration')
+        try:
+            verify_production_overlay_lock(R)
+        except ValueError as error:
+            check(False, str(error))
     elif engine=='virglrenderer':
         actual=re.findall(r'\b(\d{4}[-\w]+\.patch)\b',read('scripts/apply_virglrenderer_ohos_patches.sh'))
         check(actual==[Path(n).name for n in names],'VirGL patch order/registration')

@@ -59,6 +59,7 @@ export class WineWindowManager {
   // the landscape output used by Explorer's fixed-resolution /desktop shell.
   private outputHostWidth: number = 0;
   private outputHostHeight: number = 0;
+  private outputHostDisplayId: number = -1;
   // 标题栏 + 边框总高度 (VP), 用于窗口 resize
   // = getWindowDecorHeight() + decorBorderOffset
   private measuredTitleBarH: number = 56;
@@ -245,7 +246,7 @@ export class WineWindowManager {
 
     // 获取设备显示密度 + 主窗口可用区域
     try {
-      const d = display.getDefaultDisplaySync();
+      const d = this.getWineLaunchDisplay();
       const safe = this.desktopDisplaySafeSize(d.width, d.height);
       this.syncOutputSize(safe.width, safe.height);
     } catch (_) {
@@ -314,11 +315,25 @@ export class WineWindowManager {
       mode, this.isDesktopMode ? 'yes' : 'no');
   }
 
+  private getWineLaunchDisplay(): display.Display {
+    const displayId = this.mainWindow?.getWindowProperties().displayId;
+    if (displayId !== undefined) {
+      try {
+        return display.getDisplayByIdSync(displayId);
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, '[MW] display %{public}d unavailable: %{public}s',
+          displayId, JSON.stringify(error));
+      }
+    }
+    return display.getDefaultDisplaySync();
+  }
+
   prepareWineDpi(outputScale: number): void {
     let dpi = DEFAULT_WINE_DPI;
     try {
-      const current = display.getDefaultDisplaySync();
-      const hasDesktopGeometry = this.isDesktopMode && this.outputHostWidth > 0 && this.outputHostHeight > 0;
+      const current = this.getWineLaunchDisplay();
+      const hasDesktopGeometry = this.isDesktopMode && this.outputHostDisplayId === current.id &&
+        this.outputHostWidth > 0 && this.outputHostHeight > 0;
       const width = hasDesktopGeometry ? this.outputHostWidth : current.width;
       const height = hasDesktopGeometry ? this.outputHostHeight : current.height;
       const geometry = resolveOutputScale(outputScale, width, height, current.densityPixels);
@@ -335,17 +350,16 @@ export class WineWindowManager {
 
   setOutputScalePercent(value: number): void {
     const nextScale = Math.max(75, Math.min(150, value));
-    if (nextScale === this.outputScalePercent && this.outputHostWidth > 0 && this.outputHostHeight > 0) {
-      return;
-    }
-    this.outputScalePercent = nextScale;
     try {
-      if (this.presentationMode === WinePresentationMode.DESKTOP &&
-        this.outputHostWidth > 0 && this.outputHostHeight > 0) {
+      const currentDisplay = this.getWineLaunchDisplay();
+      const hasGeometry = this.outputHostDisplayId === currentDisplay.id &&
+        this.outputHostWidth > 0 && this.outputHostHeight > 0;
+      if (nextScale === this.outputScalePercent && hasGeometry) return;
+      this.outputScalePercent = nextScale;
+      if (this.presentationMode === WinePresentationMode.DESKTOP && hasGeometry) {
         this.syncOutputSize(this.outputHostWidth, this.outputHostHeight);
         return;
       }
-      const currentDisplay = display.getDefaultDisplaySync();
       const safe = this.desktopDisplaySafeSize(currentDisplay.width, currentDisplay.height);
       this.syncOutputSize(safe.width, safe.height);
     } catch (error) {
@@ -370,7 +384,7 @@ export class WineWindowManager {
           return false;
         }
       }
-      const currentDisplay = display.getDefaultDisplaySync();
+      const currentDisplay = this.getWineLaunchDisplay();
       this.displayScale = Math.max(0.1, currentDisplay.densityPixels);
       const geometry = resolveOutputScale(this.outputScalePercent, widthPx, heightPx, this.displayScale);
       const effectiveScale = geometry.scale;
@@ -381,6 +395,7 @@ export class WineWindowManager {
       testNapi.setOutputSize(outW, outH);
       this.outputHostWidth = widthPx;
       this.outputHostHeight = heightPx;
+      this.outputHostDisplayId = currentDisplay.id;
       // setOutputSize updates compositor bookkeeping, but an existing Wine
       // Explorer desktop also needs an xdg configure. Some phone rotations do
       // not deliver a reliable XComponent surface-change callback, leaving the
@@ -413,7 +428,7 @@ export class WineWindowManager {
    */
   prepareOutputForOrientation(setting: ScreenOrientationSetting): void {
     try {
-      const d = display.getDefaultDisplaySync();
+      const d = this.getWineLaunchDisplay();
       let width = d.width;
       let height = d.height;
       const isLandscape = width >= height;

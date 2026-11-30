@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_runtime_components import Archive, ValidationError, elf_needed, validate_graphics_runtime_payload
+from runtime_library_guard import RuntimeLibraryError, validate_desktop_dpi
 
 
 # This unit tests product policy with tiny DLL fixtures. The production lock
@@ -56,6 +57,30 @@ class ElfNeededTest(unittest.TestCase):
         DYNAMIC_ENTRY.pack_into(image, 0x200 + DYNAMIC_ENTRY.size, 0, 0)
         with self.assertRaises(ValidationError):
             elf_needed("fixture", bytes(image))
+
+
+class DesktopDpiRuntimeTest(unittest.TestCase):
+    def test_requires_the_host_and_wine_to_use_the_same_dpi_variable(self):
+        elf = make_dynamic_elf()
+        host = 'libs/arm64-v8a/libentry.so'
+        wine = 'libs/arm64-v8a/win32u.so'
+        complete = {host: elf + b'WINEHUA_LOGPIXELS=\0', wine: elf + b'WINEHUA_LOGPIXELS\0'}
+
+        def validate(libraries):
+            stream = io.BytesIO()
+            with ZipFile(stream, 'w') as hap:
+                for name, data in libraries.items():
+                    hap.writestr(name, data)
+            with ZipFile(stream) as hap:
+                validate_desktop_dpi(hap, 'entry.hap')
+
+        validate(complete)
+        for missing in complete:
+            with self.subTest(library=missing):
+                with self.assertRaisesRegex(RuntimeLibraryError, 'missing Wine desktop DPI support'):
+                    validate({**complete, missing: elf})
+                with self.assertRaisesRegex(RuntimeLibraryError, 'missing desktop DPI library'):
+                    validate({name: data for name, data in complete.items() if name != missing})
 
 
 def make_graphics_archive(vkd3d_enabled: bool) -> Archive:

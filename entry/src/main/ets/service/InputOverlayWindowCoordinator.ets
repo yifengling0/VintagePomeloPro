@@ -58,6 +58,7 @@ export class InputOverlayWindowCoordinator {
   private attaching: boolean = false;
   private boundsSyncGeneration: number = 0;
   private surfaceKey: string = 'desktop';
+  private protectParentDecor: boolean = false;
   private surfaces: Map<string, InputOverlaySurface> = new Map<string, InputOverlaySurface>();
   private boundsRevision: number = 0;
   private boundsOp: Promise<void> = Promise.resolve();
@@ -117,9 +118,11 @@ export class InputOverlayWindowCoordinator {
   async attach(stage: window.WindowStage, parentWindow: window.Window,
     sessionId: string, displayMode: DisplayMode, toplevelId: number,
     profileId: string = 'default', controlsVisible: boolean = true, opacity: number = 72,
-    enabled: boolean = true, visible: boolean = true, surfaceKey: string = 'desktop'): Promise<void> {
+    enabled: boolean = true, visible: boolean = true, surfaceKey: string = 'desktop',
+    protectParentDecor: boolean = false): Promise<void> {
     const session: WineInputSession = { sessionId, displayMode, toplevelId, active: true };
     this.surfaceKey = surfaceKey;
+    this.protectParentDecor = protectParentDecor;
     this.boundsRevision++;
     this.snapshot.enabled = enabled;
     if (!enabled) {
@@ -420,11 +423,30 @@ export class InputOverlayWindowCoordinator {
   }
 
   private resolveSurfaceRect(parent: window.Window): OverlayWindowRect {
-    const rect = parent.getWindowProperties().windowRect;
+    const properties = parent.getWindowProperties();
+    const rect = properties.windowRect;
     const surface = this.surfaces.get(this.surfaceKey);
-    if (!surface) return rect;
-    return { left: rect.left + surface.left, top: rect.top + surface.top,
-      width: surface.width, height: surface.height };
+    let bounds: OverlayWindowRect = surface
+      ? { left: surface.left, top: surface.top, width: surface.width, height: surface.height }
+      : { left: 0, top: 0, width: rect.width, height: rect.height };
+    if (this.protectParentDecor) {
+      const drawable = properties.drawableRect;
+      const content: window.Rect = drawable && drawable.width > 0 && drawable.height > 0 ? drawable :
+        { left: 0, top: 0, width: rect.width, height: rect.height };
+      const titleInset = vp2px(AppStorage.get<number>('vdTitleBarInsetVp') ?? 0);
+      const contentTop = Math.max(content.top, titleInset);
+      // During maximize/restore the last surface measurement may still include native chrome.
+      const left = Math.max(bounds.left, content.left);
+      const top = Math.max(bounds.top, contentTop);
+      const right = Math.min(bounds.left + bounds.width, content.left + content.width);
+      const bottom = Math.min(bounds.top + bounds.height, content.top + content.height);
+      bounds = right > left && bottom > top
+        ? { left: left, top: top, width: right - left, height: bottom - top }
+        : { left: content.left, top: contentTop, width: content.width,
+          height: Math.max(1, content.top + content.height - contentTop) };
+    }
+    return { left: rect.left + bounds.left, top: rect.top + bounds.top,
+      width: bounds.width, height: bounds.height };
   }
 
   async syncBounds(): Promise<void> {

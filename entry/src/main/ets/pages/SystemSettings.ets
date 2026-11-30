@@ -2033,38 +2033,52 @@ struct SystemSettingsPage {
                .fontColor(this.settings.desktopOrientation === ScreenOrientationSetting.PORTRAIT ? '#FFFFFFFF' : skinColor('text_primary'))
                .onClick(() => this.updateDesktopOrientation(ScreenOrientationSetting.PORTRAIT))
            }.width('100%')
-           Text('桌面窗口显示').fontSize(14).fontWeight(FontWeight.Medium)
-             .fontColor(skinColor('text_primary')).width('100%')
-           Row({ space: 8 }) {
-             Button('全屏（沉浸）').layoutWeight(1).height(48).borderRadius(14)
-               .fontSize(this.isNarrowPhone() ? 11 : 13)
-               .padding({ left: this.isNarrowPhone() ? 4 : 12, right: this.isNarrowPhone() ? 4 : 12 })
-               .backgroundColor(this.isDesktopWindowModeSelected(DesktopWindowMode.FULLSCREEN) ? skinColor('accent') : skinColor('search_background'))
-               .fontColor(this.isDesktopWindowModeSelected(DesktopWindowMode.FULLSCREEN) ? '#FFFFFFFF' : skinColor('text_primary'))
-               .onClick(() => this.updateDesktopWindowMode(DesktopWindowMode.FULLSCREEN))
-             Button('切边（安全区）').layoutWeight(1).height(48).borderRadius(14)
-               .fontSize(this.isNarrowPhone() ? 11 : 13)
-               .padding({ left: this.isNarrowPhone() ? 4 : 12, right: this.isNarrowPhone() ? 4 : 12 })
-               .backgroundColor(this.isDesktopWindowModeSelected(DesktopWindowMode.SAFE_AREA) ? skinColor('accent') : skinColor('search_background'))
-               .fontColor(this.isDesktopWindowModeSelected(DesktopWindowMode.SAFE_AREA) ? '#FFFFFFFF' : skinColor('text_primary'))
-               .onClick(() => this.updateDesktopWindowMode(DesktopWindowMode.SAFE_AREA))
-           }.width('100%')
-           Text('圆角屏全屏可能遮挡开始菜单；切边模式保留状态栏与圆角安全区。').fontSize(12)
-             .fontColor(skinColor('text_secondary')).width('100%')
-          if (DeviceCapabilityPolicy.isTabletDevice() || DeviceCapabilityPolicy.isPhoneDevice()) {
+          if (DeviceCapabilityPolicy.isTabletPcMode()) {
+            Text('电脑模式下，虚拟桌面打开时自动全屏。')
+              .fontSize(12).fontColor(skinColor('text_secondary')).width('100%')
+          } else if (this.isManagedWindowsHost()) {
             this.SwitchRow({
-              title: '浮窗模式',
-              description: '桌面缩成可拖动小窗，点击放大；放大在当前画面完成，不切换窗口',
-              enabled: this.settings.desktopWindowMode === DesktopWindowMode.FLOATING,
-              onChange: (value: boolean): void => this.updateFloatingMode(value),
-              id: 'floating-mode'
+              title: '虚拟桌面启动时全屏',
+              description: '可用虚拟按键工具栏切换全屏与窗口。',
+              enabled: this.settings.desktopWindowMode === DesktopWindowMode.FULLSCREEN,
+              onChange: (value: boolean): void => this.updateDesktopWindowMode(
+                value ? DesktopWindowMode.FULLSCREEN : DesktopWindowMode.FLOATING),
+              id: 'pc-desktop-start-fullscreen'
             })
+          } else {
+             Text('桌面窗口显示').fontSize(14).fontWeight(FontWeight.Medium)
+               .fontColor(skinColor('text_primary')).width('100%')
+             Row({ space: 8 }) {
+               Button('全屏（沉浸）').layoutWeight(1).height(48).borderRadius(14)
+                 .fontSize(this.isNarrowPhone() ? 11 : 13)
+                 .padding({ left: this.isNarrowPhone() ? 4 : 12, right: this.isNarrowPhone() ? 4 : 12 })
+                 .backgroundColor(this.isDesktopWindowModeSelected(DesktopWindowMode.FULLSCREEN) ? skinColor('accent') : skinColor('search_background'))
+                 .fontColor(this.isDesktopWindowModeSelected(DesktopWindowMode.FULLSCREEN) ? '#FFFFFFFF' : skinColor('text_primary'))
+                 .onClick(() => this.updateDesktopWindowMode(DesktopWindowMode.FULLSCREEN))
+               Button('切边（安全区）').layoutWeight(1).height(48).borderRadius(14)
+                 .fontSize(this.isNarrowPhone() ? 11 : 13)
+                 .padding({ left: this.isNarrowPhone() ? 4 : 12, right: this.isNarrowPhone() ? 4 : 12 })
+                 .backgroundColor(this.isDesktopWindowModeSelected(DesktopWindowMode.SAFE_AREA) ? skinColor('accent') : skinColor('search_background'))
+                 .fontColor(this.isDesktopWindowModeSelected(DesktopWindowMode.SAFE_AREA) ? '#FFFFFFFF' : skinColor('text_primary'))
+                 .onClick(() => this.updateDesktopWindowMode(DesktopWindowMode.SAFE_AREA))
+             }.width('100%')
+             Text('圆角屏全屏可能遮挡开始菜单；切边模式保留状态栏与圆角安全区。').fontSize(12)
+               .fontColor(skinColor('text_secondary')).width('100%')
+            if (DeviceCapabilityPolicy.isTabletDevice() || DeviceCapabilityPolicy.isPhoneDevice()) {
+              this.SwitchRow({
+                title: '浮窗模式',
+                description: '桌面缩成可拖动小窗，点击放大；放大在当前画面完成，不切换窗口',
+                enabled: this.settings.desktopWindowMode === DesktopWindowMode.FLOATING,
+                onChange: (value: boolean): void => this.updateFloatingMode(value),
+                id: 'floating-mode'
+              })
+            }
           }
           if (!DeviceCapabilityPolicy.isPhoneDevice()) {
             Text('桌面模式').fontSize(14).fontWeight(FontWeight.Medium)
               .fontColor(skinColor('text_primary')).width('100%')
             Row({ space: 8 }) {
-              Button(DeviceCapabilityPolicy.isTabletDevice() ? '多窗口' : '融合（每程序独立窗口）')
+              Button(this.isManagedWindowsHost() ? '融合（每程序独立窗口）' : '多窗口')
                 .layoutWeight(1).height(48).borderRadius(14)
                 .fontSize(this.isNarrowPhone() ? 11 : 13)
                 .padding({ left: this.isNarrowPhone() ? 4 : 12, right: this.isNarrowPhone() ? 4 : 12 })
@@ -2078,9 +2092,9 @@ struct SystemSettingsPage {
                 .fontColor(DesktopModeService.getInstance().mode === MODE_VIRTUAL ? '#FFFFFFFF' : skinColor('text_primary'))
                 .onClick(() => { this.updateDesktopMode(MODE_VIRTUAL); })
             }.width('100%')
-            Text(DeviceCapabilityPolicy.isTabletDevice() ?
-              '多窗口：每个程序独立子窗口；虚拟桌面：桌面合成器（重启引擎后生效）。' :
-              '融合：每个程序独立窗口；虚拟桌面：独立窗口承载 Wine 桌面（重启引擎后生效）。')
+            Text(this.isManagedWindowsHost() ?
+              '融合：每个程序独立窗口；虚拟桌面：独立窗口承载 Wine 桌面（重启引擎后生效）。' :
+              '多窗口：每个程序独立子窗口；虚拟桌面：桌面合成器（重启引擎后生效）。')
               .fontSize(12)
               .fontColor(skinColor('text_secondary')).width('100%')
           }

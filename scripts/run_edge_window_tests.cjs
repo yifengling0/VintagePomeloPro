@@ -38,6 +38,7 @@ let notifications=0;const listener=()=>notifications++;
 policy.addPcModeListener(listener);
 for(const [type,mode,expected] of [
   ['tablet','true',true],['tablet','false',false],['tablet','unknown',false],
+  ['tablet','1',true],['tablet','0',false],
   ['2in1','unknown',true],['2in1','false',false],['2in1','true',true],
   ['phone','true',false],['tv','true',false],['pc','false',true]]) {
   device.deviceType=type;setting=mode;policy.refreshPcMode(ctx);
@@ -59,7 +60,7 @@ console.log('Edge tablet/PC switch, legacy fallback, non-latching policy and obs
 
 async function fullscreenTests(){
   let mode='fullscreen',requestCount=0,finish;
-  const attached = [], detached = [], exited = [];
+  const attached = [], detached = [], exited = [], titleButtons = [], titleHover = [];
   const settings = {desktopWindowMode:mode, desktopInputProfileId:'pc-layout',
     virtualInputEnabled:true, showVirtualControls:true, controlOpacity:72};
   const wm={isDesktopMode:true, getDesktopRootId:()=>7,
@@ -79,7 +80,7 @@ async function fullscreenTests(){
     '../service/LogService':{hilog},'../service/WineWindowManager':{WineWindowManager:{getInstance:()=>wm}},
     '../service/WineImeCoordinator':{},'../service/GamepadManager':{},'../service/InputRouter':{},'../service/InputDispatcher':{},
     '../service/InputOverlayWindowCoordinator':{InputOverlayWindowCoordinator:{getInstance:()=>({
-      attach:async (...args)=>attached.push(args), detach:async reason=>detached.push(reason)
+      attach:async (...args)=>attached.push(args), detach:async reason=>detached.push(reason), syncBounds:async ()=>{}
     })}},
     '../service/AppSettingsStore':{AppSettingsStore:{getInstance:()=>({
       getGlobalSettings:()=>({...settings,desktopWindowMode:mode})
@@ -88,24 +89,41 @@ async function fullscreenTests(){
   }).default;
   const ability=new DWA(),events={};
   const win={on:(name,cb)=>events[name]=cb,setWindowTitle(){},setWindowLayoutFullScreen:async()=>{},
-    setSpecificSystemBarEnabled:async()=>{},setWindowBackgroundColor:async()=>{}};
+    setSpecificSystemBarEnabled:async()=>{},setWindowBackgroundColor:async()=>{},
+    setWindowDecorVisible:visible=>assert.equal(visible,true),
+    setWindowTitleButtonVisible:(...buttons)=>titleButtons.push(buttons),getWindowDecorHeight:()=>56,
+    setTitleAndDockHoverShown:async (...flags)=>titleHover.push(flags)};
+  device.deviceType='tablet';setting='1';policy.refreshPcMode(ctx);
+  assert.equal(policy.isTabletPcMode(),true);
   ability.attachVirtualDesktopStatus(win);
   values.set('vdImmersive',false);
   events.windowStatusChange(status.MAXIMIZE);
   events.windowStatusChange(status.MAXIMIZE);
-  assert.equal(requestCount,1,'MAXIMIZE feedback cannot issue duplicate fullscreen requests');
+  assert.equal(requestCount,0,'native maximize leaves the title bar available');
+  const firstRequest=ability.requestImmersive(win);
+  await ability.requestImmersive(win);
+  assert.equal(requestCount,1,'concurrent fullscreen requests are coalesced');
   assert.equal(values.get('vdImmersive'),false,'accepting a request is not FULL_SCREEN confirmation');
-  finish(true);await new Promise(setImmediate);
+  finish(true);await firstRequest;
   assert.equal(values.get('vdImmersive'),false);
   events.windowStatusChange(status.FULL_SCREEN);assert.equal(values.get('vdImmersive'),true);
+  assert.equal(values.get('vdTitleBarInsetVp'),56);
+  assert.deepEqual(titleHover.at(-1),[true,true]);
   events.windowStatusChange(status.FLOATING);assert.equal(values.get('vdImmersive'),false);
-  events.windowStatusChange(status.MAXIMIZE);finish(false);await new Promise(setImmediate);
-  assert.equal(ability.immersiveMaximized,false,'failure permits a future retry');
+  assert.equal(values.get('vdTitleBarInsetVp'),0,'windowed content returns to the native drawable area');
+  const failed=ability.requestImmersive(win);finish(false);await failed;
+  assert.equal(ability.fullscreenRequestPending,false,'failure permits a future retry');
   values.set('vdRestoring',true);events.windowStatusChange(status.MAXIMIZE);
   assert.equal(requestCount,2,'EXIT_IMMERSIVE intermediate MAXIMIZE cannot re-enter fullscreen');
   values.set('vdRestoring',false);
-  setting='true';policy.refreshPcMode(ctx);mode='floating';
-  await ability.applyDesktopWindowMode(win);assert.equal(requestCount,2,'floating preference remains windowed');
+  mode='floating';
+  const edge=ability.applyDesktopWindowMode(win);await new Promise(setImmediate);
+  assert.equal(requestCount,3,'Edge enters fullscreen automatically in PC mode');
+  finish(true);await edge;
+  assert.equal(ability.lastAppliedWindowMode,'pc-fullscreen');
+  assert.deepEqual(titleButtons.at(-1),[true,true,true],'all native title buttons are enabled');
+  device.deviceType='pc';policy.refreshPcMode(ctx);
+  await ability.applyDesktopWindowMode(win);assert.equal(requestCount,3,'native PC with a windowed preference stays windowed');
   assert.equal(ability.lastAppliedWindowMode,'pc-floating');
   mode='fullscreen';const applied=ability.applyDesktopWindowMode(win);await new Promise(setImmediate);await Promise.resolve();
   finish(true);await applied;
@@ -118,7 +136,7 @@ async function fullscreenTests(){
   ability.mainWindow = win;
   ability.foreground = true;
   ability.attachInputOverlay();
-  assert.deepEqual(attached[0], [stage, win, 'desktop-7', 'desktop', 7, 'pc-layout', true, 72, true, true]);
+  assert.deepEqual(attached[0], [stage, win, 'desktop-7', 'desktop', 7, 'pc-layout', true, 72, true, true, 'desktop', true]);
   assert.equal(values.get('pcDesktopWindowControls'),true);
 
   settings.virtualInputEnabled = false;
@@ -130,12 +148,12 @@ async function fullscreenTests(){
   assert.equal(values.get('vdRestoring'),false);
   events.windowStatusChange(status.FLOATING);
   const entering = ability.toggleDesktopFullscreen();
-  assert.equal(requestCount,4,'windowed toggle requests immersion');
+  assert.equal(requestCount,5,'windowed toggle requests immersion');
   finish(true);await entering;
 
   device.deviceType = 'tablet';
   ability.attachInputOverlay();
-  assert.equal(values.get('pcDesktopWindowControls'),false,'tablets hide the button even in the PC workspace');
+  assert.equal(values.get('pcDesktopWindowControls'),true,'Edge PC mode exposes the same fullscreen controls');
   assert.equal(attached.length,3,'tablet PC workspace can still use the virtual input overlay');
 
   wm.isDesktopMode = false;
@@ -143,6 +161,11 @@ async function fullscreenTests(){
   assert.equal(values.get('pcDesktopWindowControls'),false);
   assert.equal(attached.length,3,'independent Wine windows do not use the desktop overlay');
   assert.equal(detached.length,1);
+  wm.isDesktopMode = true;
+  setting='0';policy.refreshPcMode(ctx);
+  ability.attachInputOverlay();
+  assert.equal(values.get('pcDesktopWindowControls'),false,'tablet workspace omits PC controls');
+  assert.equal(attached.at(-1).at(-1),false);
   console.log('PC virtual desktop overlay, settings, and fullscreen toggle target PASS');
 }
 

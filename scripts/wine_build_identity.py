@@ -91,7 +91,7 @@ def ordered_overlays(repo):
     repo = repo.resolve()
     script = repo / 'scripts/build_wine.sh'
     overlays = []
-    for item in re.findall(r'^ensure_wine_patch\s+"([^"\n]+)"', script.read_text(), re.M):
+    for item in re.findall(r'^ensure_wine_patch\s+"([^"\n]+)"', script.read_text(encoding='utf-8'), re.M):
         # Resolve only the two supported build variables. Never evaluate shell
         # text or consult the caller's environment when hashing build inputs.
         for token, value in (('${SCRIPT_DIR}', script.parent), ('$SCRIPT_DIR', script.parent),
@@ -107,6 +107,18 @@ def ordered_overlays(repo):
     if not overlays:
         raise ValueError('no ordered Wine overlays found in build_wine.sh')
     return overlays
+
+
+def verify_production_overlay_lock(repo):
+    lock = json.loads((repo / 'docs/graphics/graphics-stack.lock.yaml').read_text(encoding='utf-8'))
+    expected = lock['managed_patches']['wine-valve']
+    actual = []
+    for row in ordered_overlays(repo):
+        path = Path(row['path'])
+        data = (repo / path).read_bytes().replace(b'\r\n', b'\n')
+        actual.append({'path': path.as_posix(), 'sha256': digest(data)})
+    if actual != expected:
+        raise ValueError('Wine production overlay order or checksum differs from graphics-stack.lock.yaml')
 
 
 def request_identity(args, source):

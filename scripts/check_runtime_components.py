@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the Wine media/runtime closure in wine-data.zip or a signed HAP."""
+"""Validate the Wine runtime closure in wine-data.zip, HAP, or AppGallery APP."""
 
 import argparse
 import hashlib
@@ -8,10 +8,11 @@ import json
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import FrozenSet, Iterable, Union
-from zipfile import ZipFile
+from typing import BinaryIO, FrozenSet, Iterable
+from zipfile import BadZipFile, ZipFile
 
-from runtime_library_guard import RuntimeLibraryError, validate_library, validate_thread_exit_metadata
+from runtime_library_guard import (RuntimeLibraryError, validate_desktop_dpi, validate_library,
+                                   validate_thread_exit_metadata)
 from dxvk_runtime_contract import validate_modern_runtime
 from wined3d_runtime_contract import validate_runtime as validate_wined3d_runtime
 from package_texture_compat_runtime import validate as validate_texture_runtime
@@ -125,7 +126,7 @@ class RuntimeInfo:
 
 
 class Archive:
-    def __init__(self, source: Union[str, Path, io.BytesIO]) -> None:
+    def __init__(self, source: str | Path | BinaryIO) -> None:
         self.zip = ZipFile(source)
         self.names = tuple(self.zip.namelist())
         self.name_set = frozenset(self.names)
@@ -634,11 +635,12 @@ def find_runtime_manifest_name(hap: Archive) -> str:
     return candidates[0]
 
 
-def validate_hap(path: Path, source_manifest=None) -> RuntimeInfo:
+def validate_hap(path: Path | BinaryIO, source_manifest=None, *, label: str | None = None) -> RuntimeInfo:
     hap = Archive(path)
+    label = label or str(path)
     try:
         try:
-            validate_thread_exit_metadata(hap.zip, str(path))
+            validate_thread_exit_metadata(hap.zip, label)
         except RuntimeLibraryError as error:
             raise ValidationError(str(error)) from error
         payload_name = find_payload_name(hap)
@@ -667,6 +669,7 @@ def validate_hap(path: Path, source_manifest=None) -> RuntimeInfo:
                               'candidate validation policy')
             info = validate_runtime_payload(payload, candidate)
             if info.wine_arch == 'aarch64':
+                validate_desktop_dpi(hap.zip, label)
                 require_equal(runtime_manifest.get('wineD3DGraphics'),
                               json.loads(payload.read('wined3d-graphics.json')),
                               'HAP WineD3D graphics contract')
@@ -712,11 +715,21 @@ def validate_hap(path: Path, source_manifest=None) -> RuntimeInfo:
         hap.close()
 
 
+def validate_app(path: Path, source_manifest=None) -> RuntimeInfo:
+    with ZipFile(path) as app:
+        entries = [name for name in app.namelist() if name.endswith('.hap')]
+        if len(entries) != 1:
+            raise ValidationError(f'{path}: expected one entry HAP, found {len(entries)}')
+        with app.open(entries[0]) as entry:
+            return validate_hap(entry, source_manifest, label=f'{path}/{entries[0]}')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--payload", type=Path, help="wine-data.zip to validate")
-    source.add_argument("--hap", type=Path, help="signed HAP to validate")
+    source.add_argument("--hap", type=Path, help="entry HAP to validate")
+    source.add_argument("--app", type=Path, help="APP whose embedded entry HAP will be validated")
     parser.add_argument('--source-build-manifest', type=Path,
                         help='Explicit source-candidate policy; requires the pre-build clean-checkout manifest')
     args = parser.parse_args()
@@ -734,12 +747,15 @@ def main() -> None:
             finally:
                 archive.close()
             print(f"runtime payload PASS: wineArch={info.wine_arch}; native plugins require --hap verification")
+        elif args.app:
+            info = validate_app(args.app, source_manifest)
+            print(f"APP embedded HAP runtime closure PASS: wineArch={info.wine_arch}")
         else:
             info = validate_hap(args.hap, source_manifest)
             print(f"HAP runtime closure PASS: wineArch={info.wine_arch}")
         if source_manifest is not None:
             print('Source-built candidate only: deviceValidated=false; pinned release acceptance not granted')
-    except (OSError, ValueError, ValidationError) as exc:
+    except (OSError, ValueError, BadZipFile, ValidationError, RuntimeLibraryError) as exc:
         raise SystemExit(f"runtime component validation failed: {exc}") from exc
 
 

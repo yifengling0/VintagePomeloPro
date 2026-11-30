@@ -393,6 +393,9 @@ export class AppSettingsStore {
   /** Rounded-screen tablets keep the desktop inside the safe area by default so
    * the start menu is never clipped; other device classes stay immersive. */
   private resolveDesktopWindowModeDefault(fallback: DesktopWindowMode): DesktopWindowMode {
+    if (DeviceCapabilityPolicy.usesManagedWineWindows()) {
+      return DeviceCapabilityPolicy.isTabletPcMode() ? DesktopWindowMode.FULLSCREEN : DesktopWindowMode.FLOATING;
+    }
     return DeviceCapabilityPolicy.isTabletDevice() ? DesktopWindowMode.SAFE_AREA : fallback;
   }
 

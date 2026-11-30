@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from wine_build_identity import verify_production_overlay_lock
+
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = (
     'host_tests/windows_steam_runtime_test.py',
@@ -103,6 +105,7 @@ def main():
     tracked = set(subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0'))
     check('committed OHOS Wine / Windows Steam inputs', lambda: runtime_inputs(ROOT, tracked))
     check('declared dependency locks and native types', lambda: package_inputs(ROOT, tracked))
+    check('Wine production overlay order and digests', lambda: verify_production_overlay_lock(ROOT))
     for path in sorted((ROOT / 'scripts').glob('*.sh')):
         check(str(path.relative_to(ROOT)), lambda p=path: command(['bash', '-n', str(p)]))
     for path in sorted((ROOT / 'scripts').glob('*.py')):

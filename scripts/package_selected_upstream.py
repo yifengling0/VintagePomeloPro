@@ -14,6 +14,7 @@ import tempfile
 import shutil
 from zipfile import ZipFile
 
+from runtime_library_guard import validate_desktop_dpi
 from upstream_release_runtime import ROOT, load_lock, stage, verify_hap, verify_staged, file_sha
 
 
@@ -60,6 +61,8 @@ def main():
     if args.mode.endswith('-unsigned'):
         run('python3', str(script / 'normalize_unsigned_hap.py'), str(hap))
     verify_hap(hap, lock)
+    with ZipFile(hap) as entry:
+        validate_desktop_dpi(entry, str(hap))
     run('python3', str(script / 'verify_ci_release.py'), 'artifact', '--manifest', str(source_path),
         '--hap', str(hap), '--output', str(ROOT / 'build/selected-app-artifact.json'))
     if source.get('sourceMode') == 'local-effective-source':
@@ -82,6 +85,8 @@ def main():
                     shutil.copyfileobj(src, temp, 1024 * 1024)
                 temp.seek(0)
                 verify_hap(temp, lock)
+                with ZipFile(temp) as entry:
+                    validate_desktop_dpi(entry, str(app))
     if not args.mode.endswith('-unsigned'):
         unsigned = app or hap
         signed = unsigned.with_name(unsigned.name.replace('-unsigned.', '-signed.'))

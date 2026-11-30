@@ -54,7 +54,8 @@ export class DeviceCapabilityPolicy {
     let next: string = 'unknown';
     try {
       const value = settings.getValueSync(context, PC_MODE_KEY, 'unknown', settings.domainName.USER_PROPERTY);
-      if (value === 'true' || value === 'false') next = value;
+      if (value === 'true' || value === '1') next = 'true';
+      if (value === 'false' || value === '0') next = 'false';
     } catch (_) {
       // A transient settings failure cannot switch a live PC session to tablet.
       // Before the first successful read pcMode is unknown (static fallback).
@@ -85,6 +86,11 @@ export class DeviceCapabilityPolicy {
 
   static isTabletDevice(): boolean {
     return DeviceCapabilityPolicy.deviceType() === 'tablet';
+  }
+
+  /** MatePad Edge continues to report tablet while using the PC workspace. */
+  static isTabletPcMode(): boolean {
+    return DeviceCapabilityPolicy.isTabletDevice() && DeviceCapabilityPolicy.pcMode === 'true';
   }
 
   static usesForkNativeChildProcess(): boolean {

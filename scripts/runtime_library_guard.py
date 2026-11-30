@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject SDK stubs, stale Wine audio, and mismatched thread-exit repair packages."""
+"""Reject SDK stubs and stale or mismatched Wine runtime libraries."""
 import argparse
 import hashlib
 import io
@@ -10,10 +10,30 @@ from zipfile import BadZipFile, ZipFile
 
 from wine_audio_contract import shared_audio_format
 from normalize_runtime_identity import load_identity
+from gstreamer_inventory import check_elf
 
 
 class RuntimeLibraryError(RuntimeError):
     pass
+
+
+def validate_desktop_dpi(archive, label):
+    """Require both ends of the ARM64 desktop DPI contract in the shipped HAP."""
+    # Read the compiled environment keys. Package identity checks cover the
+    # actual ELF bytes and the device smoke test covers how Wine consumes DPI.
+    for library, marker in (('libentry.so', b'WINEHUA_LOGPIXELS=\0'),
+                            ('win32u.so', b'WINEHUA_LOGPIXELS\0')):
+        member = 'libs/arm64-v8a/' + library
+        try:
+            data = archive.read(member)
+        except KeyError as error:
+            raise RuntimeLibraryError(f'{label}: missing desktop DPI library {member}') from error
+        try:
+            check_elf(data, 'aarch64', member)
+        except ValueError as error:
+            raise RuntimeLibraryError(f'{label}: {error}') from error
+        if marker not in data:
+            raise RuntimeLibraryError(f'{label}/{member}: missing Wine desktop DPI support; rebuild and stage the runtime')
 
 
 THREAD_EXIT_REPAIR_VERSION = 2

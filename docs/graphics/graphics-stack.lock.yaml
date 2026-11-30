@@ -433,6 +433,10 @@
       {
         "path": "patches/wine/0097-ntdll-coreclr-shared-exec-capability.patch",
         "sha256": "4514597903bcff553bc0347a83cf7522a3b00c400abf25bfa2ece72806659f91"
+      },
+      {
+        "path": "patches/wine/0098-wine-desktop-display-dpi.patch",
+        "sha256": "b67e40528270a1de22feecc2499b3df9a99bab289b1e71a5f32f7621a8984153"
       }
     ],
     "virglrenderer": [
@@ -927,12 +931,13 @@
       "dlls/opengl32/unix_thunks.h": "d65e3fbdff2293c6fe8aa63e086faa0199d3f9fa83cdefd2e562f4aca476d7c6",
       "dlls/opengl32/unix_wgl.c": "ca86d199be7aba6cd095e9b222b07521d4ad37a1b59698149598057cb1091ba2",
       "dlls/opengl32/winehua_wgl_lock_perf.h": "0bde316ae365bb54315bc72b89261fbdfb76eb2122b1ae0899ff151bc0cd18ad",
-      "dlls/win32u/font.c": "3e162e6fa8a5f1a6290ef2510e7f872fc6fe0fe6df47713b0d572b4edf92ca8f",
+      "dlls/win32u/font.c": "610f1423e079645ea9dacb8e0194e805c0136505601bd4fec73a683c956ac0a6",
       "dlls/win32u/freetype.c": "faf960798127fbb25692c592cbd2bd5fc2b807efca347c14719f6b0f25b62e09",
       "dlls/win32u/input.c": "d582f388ce2474cb2f9198b9f01c563bef8285f5a249cc7fce22fa98b39a1364",
       "dlls/win32u/opengl.c": "1787688407d96c8cbee48cfe0327b0be32f7ce46050e220c83cade298e7d28ec",
       "dlls/win32u/vulkan.c": "91f53506a3b581f53ffde7672b5f6ae1d1db71189a3be62d916af9c47184d611",
-      "dlls/win32u/win32u_private.h": "49ceaca0721fc28a9ea98242209a92d4c42dd8a496d40aba3ceffc09be765797",
+      "dlls/win32u/sysparams.c": "9985f581e3e38ca1e54f14fa2aa5bd98765447e372e28fdb68bab277826ccffd",
+      "dlls/win32u/win32u_private.h": "e528b75b0544e732349732f1b15e09a7d916b61ed6744cf8213da631d0431ab6",
       "dlls/win32u/window.c": "a2d73fe1c338824b0666823c47f0b2e847f45b1fb9e3da29a861b781c8ecbe5e",
       "dlls/win32u/winstation.c": "5e188f7244499c155891f9054b1b2736606d4d541c1470861f84f864bdc76d13",
       "dlls/winebus.sys/bus_ohos.c": "f86fdb380a31b4eb917d652cb510b79989775cc37d5739e0dea957cba4f63abd",
@@ -945,14 +950,14 @@
       "dlls/wined3d/swapchain.c": "076cbafe8283c764acbd4d34af84a627f6babac7a6fe4ee5e60f54acdf554316",
       "dlls/wineohos.drv/ohos.c": "40e1ea02728db0e9dbdfbee1dd364f4b4816d7862a47db450e5f1475737f32c8",
       "dlls/winevulkan/make_vulkan": "30638559e8f7fa40032425c2291234c43a9e3e476dc3956beb723fcd9c43dbcf",
-      "dlls/winewayland.drv/opengl_readback.c": "6e3e1afd37e7901c5774449bcf21da25371f968cba59fd2f57a65be2ef1bc829",
+      "dlls/winewayland.drv/opengl_readback.c": "067fa29800d7a089d6ad80bdefa2863908cbcc9ea3708c333e78fe4f0c5a191a",
       "dlls/winewayland.drv/vulkan.c": "6d6c0da7036c65030245f2bc2c7c8ca1a653cf5d27bf3eb736b20c53070af791",
       "dlls/winewayland.drv/wayland.c": "77ca29788d343dbe924b7fa0a21ef2166041bd1f86a42a691de6cf10d9d8fa72",
       "dlls/winewayland.drv/wayland_keyboard.c": "b3f66989c6beb5b024781fd75a7cff10e0f2f77b90e07b8f22b7475df4ebc6f6",
       "dlls/winewayland.drv/wayland_pointer.c": "053ca7125a1b517f5e354abdd094a9a0165c6738f630ae983606b7abfb199903",
       "dlls/winewayland.drv/wayland_surface.c": "6845e5ce73711140bdbc063f77541418752ee29061de7fd5c4f50a59e0d27b63",
       "dlls/winewayland.drv/waylanddrv.h": "75335fc354778bae5b44763aa56220d3870ee4dfe7e17f47570fb5af1371953e",
-      "dlls/winewayland.drv/window.c": "a26b268e03b4828136eca6824af486d6e353f8a6b5d732ff397b392b27a32e59",
+      "dlls/winewayland.drv/window.c": "c06168f256e506342bf80bf375f3e584952bc98d8ddfa4ae01afebf74f84b933",
       "dlls/winewayland.drv/winehua-toplevel.xml": "1d70ec851cdd41e44634f496ac51a2ce962710fa29e9364504ab51f0ad31e960",
       "include/wine/opengl_driver.h": "bf6a92fa15824710a1eae75e4f13109d6558ae8286e5e1acc5589e2483b9d8e5",
       "include/wine/vulkan_driver.h": "8ac37604b1313dee4161e9604e5fb78abb57b6b717bb3f8bdb6b9360906e4fe8",

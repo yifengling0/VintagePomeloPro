@@ -375,6 +375,7 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0093-wow64-and-msi-file-compatibi
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0094-dwrite-cmap-format10.patch" "dwrite cmap format10"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0096-mf-adapt-topology-regression-fixture.patch" "Adapt the MF topology reuse regression fixture"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0097-ntdll-coreclr-shared-exec-capability.patch" "Detect detached executable section views for the CoreCLR fallback"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0098-wine-desktop-display-dpi.patch" "Use host DPI for Wine metrics, fonts and display sources"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

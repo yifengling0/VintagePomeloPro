@@ -6,11 +6,13 @@ const ts = require(path.resolve(process.argv[2]));
 const root = path.resolve(__dirname, '../entry/src/main/ets');
 const exports_ = {};
 const releases = [];
+let titleBarInset = 0;
 const dispatcher = { setSession() {}, releaseAll: why => releases.push(why) };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root,
   'service/InputOverlayWindowCoordinator.ets'), 'utf8'), { compilerOptions: {
   target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
-} }).outputText, { exports: exports_, setTimeout() {}, require(id) {
+} }).outputText, { exports: exports_, setTimeout() {},
+  AppStorage: { get: () => titleBarInset }, vp2px: value => value * 2, require(id) {
   const deps = { '@kit.ArkUI': {}, './LogService': { hilog: { info() {}, warn() {}, error() {} } },
     '../model/AppModels': { DisplayMode: { DESKTOP: 'desktop' } },
     './InputDispatcher': { InputDispatcher: { getInstance: () => dispatcher } } };
@@ -19,6 +21,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root,
 const { InputOverlayWindowCoordinator: Coordinator, InputOverlaySurface: Surface } = exports_;
 const coordinator = Coordinator.getInstance();
 let parentRect = { left: 0, top: 0, width: 2560, height: 1600 };
+let drawableRect;
 let actualRect = {};
 let deferResize;
 let holdResize = false;
@@ -36,7 +39,7 @@ const overlay = {
   destroyWindow: async () => {}, raiseToAppTop: async () => {}
 };
 coordinator.overlayWindow = overlay;
-coordinator.parentWindow = { getWindowProperties: () => ({ windowRect: parentRect }) };
+coordinator.parentWindow = { getWindowProperties: () => ({ windowRect: parentRect, drawableRect }) };
 coordinator.snapshot.visible = true;
 const surface = new Surface();
 function report(key, left, top, width, height, owner = surface) {
@@ -81,6 +84,16 @@ async function main() {
   report('desktop', 0, 42, 2560, 1516, replacement);
   coordinator.releaseSurfaceBounds(desktop);
   await coordinator.boundsOp; expectRect(211, 115, 2560, 1516);
+  // Stale, fullscreen-sized input bounds cannot overlap the restored native caption.
+  coordinator.protectParentDecor = true;
+  drawableRect = { left: 0, top: 96, width: 2560, height: 1504 };
+  report('desktop', 0, 0, 2560, 1600, replacement);
+  await coordinator.boundsOp; expectRect(211, 169, 2560, 1504);
+  // Fullscreen caption hover stays available even before the resized surface reports.
+  drawableRect = { left: 0, top: 0, width: 2560, height: 1600 };
+  titleBarInset = 48;
+  await coordinator.syncBounds(); expectRect(211, 169, 2560, 1504);
+  coordinator.protectParentDecor = false;
   // Delayed old resize cannot reposition an overlay after switching sessions.
   holdResize = true;
   const stale = coordinator.syncBounds();
