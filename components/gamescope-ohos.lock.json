@@ -581,7 +581,7 @@
     {
       "source": "native/gamescope/ohos/EmbeddedContract.h",
       "destination": "src/EmbeddedContract.h",
-      "sha256": "820a6c2104f7ec084ca2790f5f17bc8b9fe9179e46fb79303de1a5701e15ac9a"
+      "sha256": "446745a7b7ff5802fcaed70b5a6791273ac965daa4cec444d5b7a470e07be6db"
     },
     {
       "source": "native/gamescope/ohos/OutputTransport.h",

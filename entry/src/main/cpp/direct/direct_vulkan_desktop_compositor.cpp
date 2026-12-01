@@ -210,21 +210,10 @@ public:
 
     bool Initialize(OHNativeWindow* window, int width, int height) {
         if (winehua::game::Enabled()) {
-            // Keep core loaded: its process-wide Vulkan device/compiler state
-            // outlives individual output sessions. Never call core main().
-            static void* library = dlopen("libgamescope_core.so", RTLD_NOW | RTLD_LOCAL);
-            if (!library) { OH_LOG_ERROR(LOG_APP,"Gamescope load failed: %{public}s",dlerror()); return false; }
-            auto start = reinterpret_cast<bool(*)(void*,uint32_t,uint32_t)>(dlsym(library,"VppGamescopeEmbeddedStart"));
-            gamescopePresent_ = reinterpret_cast<int(*)(VppGamescopeFrame*)>(dlsym(library,"VppGamescopeEmbeddedPresent"));
-            auto stop = reinterpret_cast<void(*)()>(dlsym(library,"VppGamescopeEmbeddedStop"));
-            if (!start || !gamescopePresent_ || !stop || !start(window,width,height)) return false;
-            gamescopeTiming_ = reinterpret_cast<void(*)(bool,void(*)(const char*))>(dlsym(library,"VppGamescopeEmbeddedSetTiming"));
-            gamescopeStop_=stop; gamescopeWidth_=width; gamescopeHeight_=height;
-            cadence_.Initialize();
-            if (!SetDirectDesktopConsumer(this,true)) return false;
-            desktopVulkanActive.store(true,std::memory_order_relaxed);
-            OH_LOG_INFO(LOG_APP,"[GAMESCOPE] native GPU compositor active ncp=0 cpuGameCopies=0");
-            return true;
+            if (InitializeGamescope(window, width, height)) return true;
+            winehua::game::fgState.store(6);
+            OH_LOG_WARN(LOG_APP, "Gamescope unavailable, falling back to the desktop presenter");
+            if (!DirectDesktopVulkanEnabled()) return false;
         }
         uint64_t surfaceId = 0;
         if (OH_NativeWindow_GetSurfaceId(window, &surfaceId) != 0 || !surfaceId) return false;
@@ -533,6 +522,46 @@ public:
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || suboptimal) return Recreate();
         return Check(result, "scene_present");
     }
+    bool InitializeGamescope(OHNativeWindow* window, int width, int height) {
+        // The core owns process-wide Vulkan device and shader compiler state.
+        static void* library = [] {
+            void* handle = dlopen("libgamescope_core.so", RTLD_NOW | RTLD_LOCAL);
+            if (!handle) {
+                const char* error = dlerror();
+                OH_LOG_ERROR(LOG_APP, "Gamescope load failed: %{public}s", error ? error : "unknown error");
+            }
+            return handle;
+        }();
+        if (!library) return false;
+        const auto start = reinterpret_cast<bool(*)(void*, uint32_t, uint32_t)>(
+            dlsym(library, "VppGamescopeEmbeddedStart"));
+        const auto present = reinterpret_cast<int(*)(VppGamescopeFrame*)>(
+            dlsym(library, "VppGamescopeEmbeddedPresent"));
+        const auto stop = reinterpret_cast<void(*)()>(dlsym(library, "VppGamescopeEmbeddedStop"));
+        if (!start || !present || !stop) {
+            OH_LOG_ERROR(LOG_APP, "Gamescope embedded presentation entry points missing");
+            return false;
+        }
+        if (!start(window, width, height)) {
+            OH_LOG_ERROR(LOG_APP, "Gamescope embedded presentation initialization failed");
+            return false;
+        }
+        cadence_.Initialize();
+        if (!SetDirectDesktopConsumer(this, true)) {
+            stop();
+            return false;
+        }
+        gamescopePresent_ = present;
+        gamescopeStop_ = stop;
+        gamescopeTiming_ = reinterpret_cast<void(*)(bool, void(*)(const char*))>(
+            dlsym(library, "VppGamescopeEmbeddedSetTiming"));
+        gamescopeWidth_ = width;
+        gamescopeHeight_ = height;
+        desktopVulkanActive.store(true, std::memory_order_relaxed);
+        OH_LOG_INFO(LOG_APP, "[GAMESCOPE] native GPU compositor active ncp=0 cpuGameCopies=0");
+        return true;
+    }
+
     int Width() const { return gamescopeStop_ ? gamescopeWidth_ : core_ ? core_->OutputExtent().width : 0; }
     int Height() const { return gamescopeStop_ ? gamescopeHeight_ : core_ ? core_->OutputExtent().height : 0; }
     int ContentWidth() const { return scene_.width; }
@@ -685,7 +714,19 @@ private:
             close(frame.completion);
         }
         if (result==-EAGAIN) return true;
-        if (result) return Fail("gamescope_gpu_present",VK_ERROR_INITIALIZATION_FAILED);
+        if (result) {
+            OH_LOG_ERROR(LOG_APP, "Gamescope present result=%{public}d output=%{public}ux%{public}u layers=%{public}u displayNs=%{public}llu",
+                result, frame.width, frame.height, frame.count, static_cast<unsigned long long>(frame.displayPeriodNs));
+            if (result == -EINVAL) {
+                for (size_t i = 0; i < inputs.size(); ++i) {
+                    const auto& input = inputs[i];
+                    OH_LOG_ERROR(LOG_APP, "Gamescope layer=%{public}zu native=%{public}d source=%{public}ux%{public}u pixels=%{public}llu dst=%{public}fx%{public}f uv=%{public}.9f,%{public}.9f,%{public}.9f,%{public}.9f",
+                        i, input.native != nullptr, input.width, input.height, static_cast<unsigned long long>(input.pixelBytes),
+                        input.w, input.h, input.u0, input.u1, input.v0, input.v2);
+                }
+            }
+            return Fail("gamescope_gpu_present", VK_ERROR_INITIALIZATION_FAILED);
+        }
         Seat::GetInstance()->ReportCursorPresented(scene_.rootId,
             cursor && scene_.layers.back().key == UINT64_MAX - 1 ? cursor : CursorOverlay{});
         gamescopeWidth_=frame.width; gamescopeHeight_=frame.height;

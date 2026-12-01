@@ -749,10 +749,14 @@ bool EglRenderer::Init(OHNativeWindow* window, int w, int h) {
 
     if (RootCompositing() && (winehua::game::Enabled() || winehua::direct::DirectDesktopVulkanEnabled())) {
         vulkanDesktop_ = std::make_unique<winehua::direct::DirectVulkanDesktopCompositor>(compositor_);
-        if (!vulkanDesktop_->Initialize(window,w,h)) { vulkanDesktop_.reset(); return false; }
-        running_ = true;
-        thread_ = std::thread(&EglRenderer::VulkanRenderLoop, this);
-        return true;
+        if (vulkanDesktop_->Initialize(window, w, h)) {
+            running_ = true;
+            thread_ = std::thread(&EglRenderer::VulkanRenderLoop, this);
+            return true;
+        }
+        vulkanDesktop_.reset();
+        if (winehua::direct::DirectDesktopVulkanEnabled()) return false;
+        // Venus and VirGL have a normal EGL presenter when Gamescope is unavailable.
     }
 
     // P0-GL-1: 首个窗口出现时做一次 Host EGL/GLES 能力探测 (后台线程, 单次)。

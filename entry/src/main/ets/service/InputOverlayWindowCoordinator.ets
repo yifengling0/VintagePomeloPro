@@ -433,17 +433,14 @@ export class InputOverlayWindowCoordinator {
       const drawable = properties.drawableRect;
       const content: window.Rect = drawable && drawable.width > 0 && drawable.height > 0 ? drawable :
         { left: 0, top: 0, width: rect.width, height: rect.height };
-      const titleInset = vp2px(AppStorage.get<number>('vdTitleBarInsetVp') ?? 0);
-      const contentTop = Math.max(content.top, titleInset);
       // During maximize/restore the last surface measurement may still include native chrome.
       const left = Math.max(bounds.left, content.left);
-      const top = Math.max(bounds.top, contentTop);
+      const top = Math.max(bounds.top, content.top);
       const right = Math.min(bounds.left + bounds.width, content.left + content.width);
       const bottom = Math.min(bounds.top + bounds.height, content.top + content.height);
       bounds = right > left && bottom > top
         ? { left: left, top: top, width: right - left, height: bottom - top }
-        : { left: content.left, top: contentTop, width: content.width,
-          height: Math.max(1, content.top + content.height - contentTop) };
+        : { left: content.left, top: content.top, width: content.width, height: content.height };
     }
     return { left: rect.left + bounds.left, top: rect.top + bounds.top,
       width: bounds.width, height: bounds.height };

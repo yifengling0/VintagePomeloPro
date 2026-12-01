@@ -8,7 +8,7 @@ struct OH_NativeBuffer;
 namespace winehua::direct::shared {
 
 constexpr uint32_t kMagic = 0x57485342; // WHSB
-constexpr uint32_t kVersion = 5;
+constexpr uint32_t kVersion = 6;
 constexpr uint32_t kMaxFds = 16;
 constexpr uint32_t kMaxInts = 256;
 constexpr char kSocketName[] = "direct_shared_buffer";
@@ -28,6 +28,8 @@ struct Packet {
     int32_t pid = 0;
     int32_t result = 0;
     uint32_t frame = 0;
+    uint32_t sampleBc = 0;
+    uint32_t bcSampleMask = 0;
     uint32_t imports = 0;
     uint32_t allocations = 0;
     uint32_t exports = 0;

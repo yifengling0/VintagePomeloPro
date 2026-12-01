@@ -79,6 +79,7 @@ struct Work {
     bool systemStart = false;
     bool guestExport = false;
     bool automatic = false;
+    uint32_t bcSampleMask = 0;
     bool createIpc = false;
     std::unique_ptr<SystemObserver> observer;
     bool childKilledByProbe = false;
@@ -161,6 +162,7 @@ void Run(Work& w) {
         if (!DecodeBuffer(descriptor, &roundtrip.value, &w.stage)) return;
         w.localRoundtrip = true;
     } else descriptor.packet.kind = Kind::Allocate;
+    descriptor.packet.sampleBc = w.automatic;
     int sockets[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) != 0) { w.stage = "socketpair"; return; }
     Socket parent{sockets[0]}, child{sockets[1]};
@@ -261,6 +263,7 @@ void Run(Work& w) {
     if (!Send(parent.value, finish)) { w.stage = "finish_send"; return; }
     Message completed;
     if (!Wait(w, parent.value, Kind::Complete, completed)) return;
+    w.bcSampleMask = completed.packet.bcSampleMask & 0xffu;
     const bool ownership = w.guestExport ? w.childImports == 0 && w.childAllocations == 1 && w.childExports == 1 :
         w.childImports == 1 && w.childAllocations == 0 && w.childExports == 0;
     w.passed = w.frames == kFrameCount && ownership && w.hostImports == 1 &&
@@ -350,6 +353,8 @@ void Execute(napi_env, void* data) {
             "[DirectAuto] verified=%{public}d stage=%{public}s childStage=%{public}s vk=%{public}d launch=%{public}d frames=%{public}u device=%{public}s diagnostic=%{public}s",
             w.passed ? 1 : 0, w.stage, w.lastChildStage, w.result, w.launchCode,
             w.frames, w.deviceName, w.childStderr);
+        OH_LOG_INFO(LOG_APP, "Direct BC requested=%{public}d mask=%{public}02x",
+            w.automatic, w.passed ? w.bcSampleMask : 0u);
     }
 }
 

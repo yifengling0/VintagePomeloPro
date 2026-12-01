@@ -104,7 +104,6 @@ export default class DesktopAbility extends UIAbility {
       this.fullscreenRequestPending = false;
       this.vdStatusAttached = false;
       AppStorage.setOrCreate('vdImmersive', false);
-      AppStorage.setOrCreate('vdTitleBarInsetVp', 0);
 
       // 沉浸模式: 全屏 + 隐藏状态栏和导航栏
       void this.finishDesktopWindowSetup(windowStage);
@@ -190,7 +189,6 @@ export default class DesktopAbility extends UIAbility {
       return;
     }
     AppStorage.setOrCreate('vdImmersive', false);
-    AppStorage.setOrCreate('vdTitleBarInsetVp', 0);
     this.lastAppliedWindowMode = mode;
     if (mode === DesktopWindowMode.SAFE_AREA) {
       // 切边模式同样隐藏系统标题栏并让桌面铺满: 保留系统栏会把可见区
@@ -310,7 +308,6 @@ export default class DesktopAbility extends UIAbility {
       WineWindowManager.getInstance().markDesktopAbilityStopped(this.toplevelId);
       WineWindowManager.getInstance().unregisterDesktopAbility();
       AppStorage.setOrCreate('pcDesktopWindowControls', false);
-      AppStorage.setOrCreate('vdTitleBarInsetVp', 0);
       // 关闭 ArkTS 宿主并不等于关闭 Wine explorer。保留 desktop root 后，
       // 应用库中的“Wine 桌面”卡片可以重新拉起同一会话和渲染 surface。
       WineWindowManager.getInstance().unregisterAbility(this.toplevelId);
@@ -332,15 +329,10 @@ export default class DesktopAbility extends UIAbility {
     this.vdStatusAttached = true;
     const onStatus = (statusType: number): void => {
       const fullscreen = this.isPcVirtualDesktop() && statusType === window.WindowStatusType.FULL_SCREEN;
-      let titleInset = 0;
       if (fullscreen) {
-        // The system title bar can appear over the fullscreen parent on hover.
-        // Leave its row out of both the rendered desktop and the input subwindow.
-        titleInset = 48;
-        try { titleInset = Math.max(titleInset, target.getWindowDecorHeight()); } catch (_) {}
-        try { target.setTitleAndDockHoverShown(true, true).catch(() => {}); } catch (_) {}
+        // The desktop toolbar provides restore. Keep both screen edges available to Wine.
+        try { target.setTitleAndDockHoverShown(false, false).catch(() => {}); } catch (_) {}
       }
-      AppStorage.setOrCreate('vdTitleBarInsetVp', titleInset);
       AppStorage.setOrCreate('vdImmersive', fullscreen);
       if (this.foreground) {
         InputOverlayWindowCoordinator.getInstance().syncBounds().catch(() => {});
@@ -363,7 +355,7 @@ export default class DesktopAbility extends UIAbility {
     if (this.fullscreenRequestPending || AppStorage.get<boolean>('vdImmersive')) return;
     this.fullscreenRequestPending = true;
     try {
-      await WineWindowManager.getInstance().enterImmersiveFullscreen(target, 0, true);
+      await WineWindowManager.getInstance().enterImmersiveFullscreen(target);
     } finally {
       this.fullscreenRequestPending = false;
     }

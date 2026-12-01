@@ -43,7 +43,7 @@ class CandidateHapUiTest(unittest.TestCase):
         self.compiled = {
             "ets/modules.abc": b"compiled ABC references icon 16777255",
             "resources.index": b"16777255=window.svg;16777282=gear.svg",
-            "module.json": b'{"startWindowIconId":16777255}',
+            "module.json": b'{"module":{"name":"entry","startWindowIconId":16777255}}',
             "resources/base/media/window.svg": b"window image",
             "resources/base/media/gear.svg": b"gear image",
             "resources/rawfile/ui/vip_crown.svg": b"crown image",
@@ -70,7 +70,7 @@ class CandidateHapUiTest(unittest.TestCase):
 
     def test_old_module_metadata_fails(self) -> None:
         with self.assertRaisesRegex(ValidationError, "module.json"):
-            self.check({**self.compiled, "module.json": b'{"startWindowIconId":16777282}'})
+            self.check({**self.compiled, "module.json": b'{"module":{"name":"entry","startWindowIconId":16777282}}'})
 
     def test_changed_or_missing_ui_asset_fails(self) -> None:
         name = "resources/base/media/window.svg"

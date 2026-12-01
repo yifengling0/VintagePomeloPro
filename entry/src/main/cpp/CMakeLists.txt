@@ -284,13 +284,14 @@ target_link_libraries(direct_vulkan_probe PUBLIC
 # Phone P0: shared image memory and sync fds, no remote GPU command stream.
 add_library(direct_shared_buffer_probe SHARED
     direct/direct_shared_buffer_child.cpp
+    direct/direct_bc_sampling.c
     direct/direct_native_read_watchdog.cpp
     direct/native_buffer_socket.cpp
     direct/native_buffer_parcel.cpp
 )
 target_link_libraries(direct_shared_buffer_probe PUBLIC
     libhilog_ndk.z.so libchild_process.so libipc_capi.so
-    libnative_window.so libnative_buffer.so libvulkan.so
+    libnative_window.so libnative_buffer.so libvulkan.so libm.so
 )
 
 # D1 BufferQueue handoff remains isolated from the Wine/VirGL renderer.

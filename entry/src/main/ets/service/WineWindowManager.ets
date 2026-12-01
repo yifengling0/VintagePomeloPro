@@ -1137,11 +1137,9 @@ export class WineWindowManager {
    * PC 沉浸全屏: 铺满屏幕并禁用顶/底边 hover 标题栏、关闭条和 Dock。
    * 默认无参 maximize() 是 ENTER_IMMERSIVE, 会弹出关闭条抢走边缘鼠标。
    */
-  async enterImmersiveFullscreen(win: window.Window, logId: number = 0,
-    allowTitleAndDockHover: boolean = false): Promise<boolean> {
+  async enterImmersiveFullscreen(win: window.Window, logId: number = 0): Promise<boolean> {
     const label = logId > 0 ? '#' + logId.toString() : 'desktop';
-    const presentation = allowTitleAndDockHover ? window.MaximizePresentation.ENTER_IMMERSIVE :
-      window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER;
+    const presentation = window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER;
     try {
       await win.maximize(presentation);
       hilog.info(DOMAIN, TAG, '[MW] fullscreen %{public}s accepted presentation=%{public}d', label, presentation);

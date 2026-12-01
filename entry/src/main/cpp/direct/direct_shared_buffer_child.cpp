@@ -2,6 +2,7 @@
 #include <vulkan/vulkan.h>
 #include "native_buffer_socket.h"
 #include "direct_native_read_watchdog.h"
+#include "direct_bc_sampling.h"
 
 #include <AbilityKit/native_child_process.h>
 #include <native_buffer/native_buffer.h>
@@ -56,10 +57,12 @@ public:
     VkResult error_ = VK_SUCCESS;
     char loader_[128]{};
     char name_[128]{};
+    uint32_t bcSampleMask_ = 0;
+    void SampleBc() { bcSampleMask_ = RunDirectBcSampling(physical_); }
     uint32_t imports_ = 0, allocations_ = 0, exports_ = 0, fenceImports_ = 0, fenceExports_ = 0;
     uint32_t realFenceImports_ = 0, realFenceExports_ = 0;
 
-    bool InitializeDevice() {
+    bool InitializeDevice(bool sampleBc) {
         Dl_info loader{};
         if (!dladdr(reinterpret_cast<void*>(vkCreateInstance), &loader) || !loader.dli_fname)
             return Fail("writer_loader_identity", VK_ERROR_INITIALIZATION_FAILED);
@@ -67,7 +70,8 @@ public:
         if (!strstr(loader_, "/system/lib64/libvulkan.so"))
             return Fail("writer_not_system_vulkan", VK_ERROR_INITIALIZATION_FAILED);
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "WineHua phone shared-buffer P0";
+        app.pApplicationName = "WineHua native buffer probe";
+        app.pEngineName = sampleBc ? "DXVK" : nullptr;
         VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         create.pApplicationInfo = &app;
         // Exercise the same OHOS WSI-capable loader path as Wine Direct,
@@ -403,6 +407,7 @@ void Report(int fd, Kind kind, const char* stage, int result = 0, uint32_t frame
         packet.imports = writer->imports_;
         packet.allocations = writer->allocations_;
         packet.exports = writer->exports_;
+        packet.bcSampleMask = writer->bcSampleMask_;
         packet.fenceImports = writer->fenceImports_;
         packet.fenceExports = writer->fenceExports_;
         packet.realFenceImports = writer->realFenceImports_;
@@ -418,6 +423,7 @@ bool Run(int fd) {
     Message descriptor;
     if (!Receive(fd, descriptor)) return false;
     const bool reverse = descriptor.packet.kind == Kind::Allocate;
+    const bool sampleBc = descriptor.packet.sampleBc == 1;
     if (!reverse && descriptor.packet.kind != Kind::Buffer) return false;
     if (reverse && !descriptor.fds.empty()) return false;
     // The imported Vulkan image/memory must be destroyed before the buffer.
@@ -430,7 +436,7 @@ bool Run(int fd) {
     NativeReadWatchdog watchdog;
     Writer writer(fd);
     watchdog.Arm();
-    const bool deviceReady = writer.InitializeDevice();
+    const bool deviceReady = writer.InitializeDevice(sampleBc);
     watchdog.Disarm();
     if (!deviceReady) {
         Report(fd, Kind::Error, writer.stage_, writer.error_, 0, &writer);
@@ -503,6 +509,10 @@ bool Run(int fd) {
                     passed = writer.Submit(frame, true, haveRelease, &releaseFd, nullptr);
             }
             if (releaseFd >= 0) close(releaseFd);
+        }
+        if (passed && sampleBc) {
+            writer.Mark("child_bc_sampling");
+            writer.SampleBc();
         }
         Report(fd, passed ? Kind::Complete : Kind::Error,
                passed ? "child_complete" : writer.stage_, passed ? 0 : writer.error_, kFrameCount, &writer);

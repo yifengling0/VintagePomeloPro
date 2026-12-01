@@ -43,6 +43,16 @@ int main() {
     layers[1].height=2049; layers[1].pixelBytes+=4096u*4;
     assert(!VppGamescopeValidFrame(f));
     layers[1].height=2048; layers[1].pixelBytes=32u*1024*1024;
+    // Pro S Heaven at startup: desktop, taskbar and the SHM game window.
+    VppGamescopeLayer startup[3] = {layers[1], layers[1], layers[1]};
+    f.width=3120; f.height=1989; f.layers=startup; f.count=3;
+    startup[0].width=3120; startup[0].height=2080; startup[0].pixelBytes=3120u*2080*4;
+    startup[1].width=3120; startup[1].height=34; startup[1].pixelBytes=3120u*34*4;
+    startup[2].width=2438; startup[2].height=1426; startup[2].pixelBytes=2438u*1426*4;
+    assert(VppGamescopeValidFrame(f));
+    startup[2]=startup[0];
+    assert(!VppGamescopeValidFrame(f));
+    startup[2].width=2438; startup[2].height=1426; startup[2].pixelBytes=2438u*1426*4;
     f.sharpness=21; assert(!VppGamescopeValidFrame(f));
     f.sharpness=0; f.size=0; assert(!VppGamescopeValidFrame(f));
 }

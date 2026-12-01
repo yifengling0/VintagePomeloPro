@@ -15,6 +15,12 @@ inline bool VppGamescopeValidFrame(const VppGamescopeFrame& frame) {
         !frame.width || !frame.height || frame.width>8192 || frame.height>8192 || frame.filter>3 || frame.sharpness>20 ||
         frame.frameGeneration>1 || frame.historyReset>1 ||
         (frame.displayPeriodNs && (frame.displayPeriodNs<1000000 || frame.displayPeriodNs>1000000000))) return false;
+    // Startup may include both the desktop backing image and a full-size
+    // window before its GPU producer connects. Budget two output-sized
+    // surfaces, with a fixed ceiling for the mapped staging allocation.
+    constexpr uint64_t MiB = 1024u * 1024u;
+    const uint64_t shmBudget = std::clamp(uint64_t(frame.width) * frame.height * 8,
+                                           32 * MiB, 64 * MiB);
     uint64_t shmBytes=0;
     for (uint32_t i=0;i<frame.count;++i) {
         const auto& l=frame.layers[i];
@@ -30,7 +36,7 @@ inline bool VppGamescopeValidFrame(const VppGamescopeFrame& frame) {
         } else {
             const uint64_t bytes=uint64_t(l.width)*l.height*4;
             if (!l.pixels || l.pixelBytes<bytes) return false;
-            shmBytes+=bytes; if (shmBytes>32u*1024*1024) return false;
+            shmBytes+=bytes; if (shmBytes>shmBudget) return false;
         }
     }
     return true;

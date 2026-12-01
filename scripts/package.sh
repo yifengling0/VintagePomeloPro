@@ -388,7 +388,11 @@ package_app() {
         candidate_args=(--source-build-manifest "$SOURCE_BUILD_MANIFEST")
     fi
     for app in "${apps[@]}"; do
-        python3 "$SCRIPT_DIR/check_runtime_components.py" --app "$app" "${candidate_args[@]}"
+        if [ "$NATIVE_ARCH" = "arm64-v8a" ]; then
+            python3 "$SCRIPT_DIR/check_runtime_components.py" --app "$app" --require-gamescope "${candidate_args[@]}"
+        else
+            python3 "$SCRIPT_DIR/check_runtime_components.py" --app "$app" "${candidate_args[@]}"
+        fi
     done
     if [ "$NATIVE_ARCH" = "arm64-v8a" ]; then
         for app in "${apps[@]}"; do

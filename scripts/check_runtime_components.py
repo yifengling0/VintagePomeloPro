@@ -29,6 +29,10 @@ DXVK_LEGACY_VERSION = "1.10.3"
 DXVK_MODERN_VERSION = "2.6.2"
 VKD3D_VERSION = "2.6"
 EXPECTED_GSTREAMER_PLUGINS = frozenset(PLUGINS)
+GAMESCOPE_LIBRARIES = (
+    "libgamescope_child.so", "libgamescope_core.so", "libXdamage.so.1",
+    "libXRes.so.1", "libXtst.so.6", "libXmuu.so.1",
+)
 REQUIRED_UNIX_LIBRARIES = (
     "libglib-2.0.so.0",
     "libgstreamer-1.0.so.0",
@@ -656,10 +660,16 @@ def validate_builtin_test_payload(hap: Archive, payload: Archive) -> None:
             raise ValidationError(f'{app_id}: wrong PE architecture for {executable}')
 
 
-def validate_hap(path: Path | BinaryIO, source_manifest=None, *, label: str | None = None) -> RuntimeInfo:
+def validate_hap(path: Path | BinaryIO, source_manifest=None, *, label: str | None = None,
+                 require_gamescope: bool = False) -> RuntimeInfo:
     hap = Archive(path)
     label = label or str(path)
     try:
+        if require_gamescope:
+            members = tuple("libs/arm64-v8a/" + name for name in GAMESCOPE_LIBRARIES)
+            require_members(hap.names, members, "Gamescope runtime")
+            for name in members:
+                check_elf(hap.read(name), "aarch64", name)
         try:
             validate_thread_exit_metadata(hap.zip, label)
         except RuntimeLibraryError as error:
@@ -739,13 +749,14 @@ def validate_hap(path: Path | BinaryIO, source_manifest=None, *, label: str | No
         hap.close()
 
 
-def validate_app(path: Path, source_manifest=None) -> RuntimeInfo:
+def validate_app(path: Path, source_manifest=None, *, require_gamescope: bool = False) -> RuntimeInfo:
     with ZipFile(path) as app:
         entries = [name for name in app.namelist() if name.endswith('.hap')]
         if len(entries) != 1:
             raise ValidationError(f'{path}: expected one entry HAP, found {len(entries)}')
         with app.open(entries[0]) as entry:
-            return validate_hap(entry, source_manifest, label=f'{path}/{entries[0]}')
+            return validate_hap(entry, source_manifest, label=f'{path}/{entries[0]}',
+                                require_gamescope=require_gamescope)
 
 
 def main() -> None:
@@ -756,7 +767,11 @@ def main() -> None:
     source.add_argument("--app", type=Path, help="APP whose embedded entry HAP will be validated")
     parser.add_argument('--source-build-manifest', type=Path,
                         help='Explicit source-candidate policy; requires the pre-build clean-checkout manifest')
+    parser.add_argument('--require-gamescope', action='store_true',
+                        help='Require the ARM64 Gamescope runtime in the HAP or embedded HAP')
     args = parser.parse_args()
+    if args.require_gamescope and args.payload:
+        parser.error('--require-gamescope requires --hap or --app')
 
     try:
         source_manifest = json.loads(args.source_build_manifest.read_text()) if args.source_build_manifest else None
@@ -772,10 +787,10 @@ def main() -> None:
                 archive.close()
             print(f"runtime payload PASS: wineArch={info.wine_arch}; native plugins require --hap verification")
         elif args.app:
-            info = validate_app(args.app, source_manifest)
+            info = validate_app(args.app, source_manifest, require_gamescope=args.require_gamescope)
             print(f"APP embedded HAP runtime closure PASS: wineArch={info.wine_arch}")
         else:
-            info = validate_hap(args.hap, source_manifest)
+            info = validate_hap(args.hap, source_manifest, require_gamescope=args.require_gamescope)
             print(f"HAP runtime closure PASS: wineArch={info.wine_arch}")
         if source_manifest is not None:
             print('Source-built candidate only: deviceValidated=false; pinned release acceptance not granted')
