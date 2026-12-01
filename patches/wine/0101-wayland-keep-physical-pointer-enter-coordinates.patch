@@ -1,0 +1,31 @@
+Subject: [PATCH] winewayland: keep host pointer enter in physical coordinates
+
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -238,6 +238,9 @@
+         {
+             RECT *window_rect = &data->wayland_surface->window.rect;
+             int screen_x, screen_y;
++#ifdef __OHOS__
++            UINT dpi_context;
++#endif
+ 
+             wayland_surface_coords_to_window(data->wayland_surface,
+                                              wl_fixed_to_double(sx),
+@@ -247,7 +250,15 @@
+             screen_y += window_rect->top;
+             wayland_win_data_release(data);
+             TRACE("silent cursor pos hwnd=%p screen_xy=%d,%d\n", hwnd, screen_x, screen_y);
++#ifdef __OHOS__
++            /* The compositor coordinates are already in host pixels.
++             * Avoid virtualizing them again on the Wayland event thread. */
++            dpi_context = NtUserSetThreadDpiAwarenessContext(NTUSER_DPI_PER_MONITOR_AWARE);
++#endif
+             NtUserSetCursorPos(screen_x, screen_y);
++#ifdef __OHOS__
++            NtUserSetThreadDpiAwarenessContext(dpi_context);
++#endif
+         }
+         else if (data) wayland_win_data_release(data);
+     }

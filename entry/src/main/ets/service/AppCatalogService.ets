@@ -611,6 +611,7 @@ export class AppCatalogService {
   }
 
   private defaultCatalog(): BuiltinCatalogFile {
+    const tests = '/data/storage/el2/base/files/wine/builtin-tests';
     return {
       version: 1,
       apps: [
@@ -623,16 +624,16 @@ export class AppCatalogService {
         { id: 'builtin-cmd', title: '命令提示符', launchKind: 'wine-system', launchParams: { executable: 'wineconsole.exe', arguments: ['cmd.exe'] }, cover: '' },
         { id: 'builtin-notepad', title: '记事本', launchKind: 'wine-system', launchParams: { executable: 'C:\\windows\\system32\\notepad.exe' }, cover: '' },
         { id: 'builtin-graphics-smoke', title: '图形测试', launchKind: 'wine-system', launchParams: {
-          executable: 'C:\\smoke\\x64\\winehua_graphics_smoke.exe', workingDirectory: 'C:\\smoke\\x64' }, cover: '' },
+          executable: tests + '/winehua_graphics_smoke.exe', workingDirectory: tests }, cover: '' },
         { id: 'builtin-dxvk-cube', title: 'DXVK 立方体测试', launchKind: 'wine-system',
           renderModes: ['dxvk_1_10', 'dxvk_2_6'], launchParams: {
-          executable: 'C:\\smoke\\x64\\winehua_d3d_switch_cube.exe', arguments: ['--d3d11'],
-          workingDirectory: 'C:\\smoke\\x64' }, cover: '' },
+          executable: tests + '/winehua_d3d_switch_cube.exe', arguments: ['--d3d11'],
+          workingDirectory: tests }, cover: '' },
         { id: 'builtin-audio-smoke', title: '音频测试', launchKind: 'wine-system', launchParams: {
-          executable: 'C:\\smoke\\x64\\winehua_audio_smoke.exe',
+          executable: tests + '/winehua_audio_smoke.exe',
           arguments: ['--automation', '--seconds', '3', '--test-id', 'builtin-audio-smoke',
             '--result', 'C:\\smoke\\results\\builtin-audio-smoke.json'],
-          workingDirectory: 'C:\\smoke\\x64' }, cover: '' }
+          workingDirectory: tests }, cover: '' }
       ]
     };
   }

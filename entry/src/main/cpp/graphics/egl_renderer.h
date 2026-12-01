@@ -220,6 +220,7 @@ private:
     // PC 窗口帧 = 窗口内容尺寸 (content == buffer)。GetInputLetterbox 用它对当前
     // surface 做保比例 fit; 无帧 (contentW/H=0) 或 fit 失败退回显示 letterbox_。
     int contentW_ = 0, contentH_ = 0;
+    std::atomic<uint64_t> presentedPointerExtent_{0};
     int lastLoggedW_ = 0, lastLoggedH_ = 0;  // 上次输出 resize 日志时的 surface 尺寸
     std::thread thread_;
     std::atomic<bool> running_{false};

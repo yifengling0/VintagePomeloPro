@@ -6,7 +6,9 @@
 #include "common/perf_utils.h"
 #include "shader_utils.h"
 #include "shm_texture_upload.h"
+#include "shm_upload_rows.h"
 #include "compositor/toplevel/desktop_compositor.h"  // DesktopCompositor (6A 构造注入: 取帧/ZC 直连)
+#include "input/seat.h"
 #include "common/fps_counter.h"
 #include "common/frame_loop_diagnostics.h"
 #include "direct/direct_desktop_compositor.h"
@@ -700,20 +702,25 @@ void EglRenderer::DrawZeroCopyScene(winehua::TextureUploadStats* uploads)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         } else glBindTexture(GL_TEXTURE_2D, saved.texture);
-        const bool upload = saved.width != layer.sourceW || saved.height != layer.sourceH ||
-                            saved.pixels != layer.pixels;
-        const uint64_t uploadStart = upload && uploads && uploads->timeEnabled ? PerfNowUs() : 0;
-        if (saved.width != layer.sourceW || saved.height != layer.sourceH) {
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, layer.sourceW, layer.sourceH, 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, layer.pixels->data());
-            saved.width = layer.sourceW; saved.height = layer.sourceH;
-        } else if (saved.pixels != layer.pixels) {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, layer.sourceW, layer.sourceH,
-                            GL_RGBA, GL_UNSIGNED_BYTE, layer.pixels->data());
+        const bool resize = saved.width != layer.sourceW || saved.height != layer.sourceH;
+        if (resize || saved.pixels != layer.pixels) {
+            const uint64_t uploadStart = uploads && uploads->timeEnabled ? PerfNowUs() : 0;
+            const bool sameStorage = !resize && saved.pixels && saved.pixels->size() == layer.pixels->size();
+            const auto rows = winehua::PlanShmUploadRows(sameStorage ? saved.pixels->data() : nullptr,
+                layer.pixels->data(), layer.sourceW, layer.sourceH, sameStorage);
+            if (resize) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, layer.sourceW, layer.sourceH, 0,
+                             GL_RGBA, GL_UNSIGNED_BYTE, layer.pixels->data());
+            } else if (rows.count) {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, rows.first, layer.sourceW, rows.count,
+                                GL_RGBA, GL_UNSIGNED_BYTE, layer.pixels->data() + rows.offset);
+            }
+            if (rows.count && uploads) uploads->Issued(layer.sourceW, rows.count,
+                uploads->timeEnabled ? PerfNowUs() - uploadStart : 0);
+            saved.width = layer.sourceW;
+            saved.height = layer.sourceH;
+            saved.pixels = layer.pixels;
         }
-        if (upload && uploads) uploads->Issued(layer.sourceW, layer.sourceH,
-            uploads->timeEnabled ? PerfNowUs() - uploadStart : 0);
-        saved.pixels = layer.pixels;
         if (layer.opaque) glDisable(GL_BLEND); else glEnable(GL_BLEND);
         glUseProgram(program_);
         glUniform1i(glGetUniformLocation(program_, "uTex"), 0);
@@ -815,11 +822,17 @@ FitRect EglRenderer::GetInputLetterbox() const {
     // 800x600), 输入锚仍是桌面逻辑尺寸 (如 1400x920) — 否则逆映射二次缩放
     // (红警2 主菜单点击无效根因)。锚未就绪 (首帧前 contentW/H=0) 或 fit 失败
     // 退回显示 letterbox (与旧 CoordTransform fallback 语义一致)。
-    if (contentW_ > 0 && contentH_ > 0) {
-        FitRect lb;
-        if (ComputeFitRect(width_, height_, contentW_, contentH_, lb)) return lb;
+    FitRect fit = letterbox_;
+    if (contentW_ > 0 && contentH_ > 0)
+        ComputeFitRect(width_, height_, contentW_, contentH_, fit);
+    const uint64_t pointerExtent = presentedPointerExtent_.load();
+    if (pointerExtent) {
+        // Preserve the viewport used to draw the image. Only change the
+        // surface-local extent used by the inverse pointer transform.
+        fit.srcW = static_cast<int>(pointerExtent >> 32);
+        fit.srcH = static_cast<int>(pointerExtent & 0xffffffffu);
     }
-    return letterbox_;
+    return fit;
 }
 
 FitRect EglRenderer::ComputeFrameDisplayRect(int drawW, int drawH) const {
@@ -935,6 +948,10 @@ void EglRenderer::RenderLoop() {
     winehua::FrameLoopDiagnosticWindow loopPerf;
     uint32_t diagnosticRoot = toplevelId_.load(std::memory_order_relaxed);
     GpuDesktopScene previousZeroCopyScene;
+    auto* seat = Seat::GetInstance();
+    CursorOverlay displayedCursor;
+    std::shared_ptr<const std::vector<uint8_t>> uploadedCursor;
+    GLuint cursorTexture = 0;
     uint32_t pixSampleN = 0;  // [PIX-SAMPLE] 帧内容白度采样计数 (诊断)
 
     static constexpr long long kFallbackPeriodNs = 16666667;
@@ -1107,6 +1124,10 @@ void EglRenderer::RenderLoop() {
         // (6A: 配置经构造注入的 DesktopCompositor 引用直读 — 与旧
         // WaylandServer::Policy()/GetDesktopRootToplevelId() 同一引用成员, 同值)
         if (RootCompositing()) useToplevel = compositor_.DesktopRootToplevelId();
+        const auto cursor = seat->GetCursorOverlay(useToplevel);
+        const bool cursorChanged = static_cast<bool>(cursor) != static_cast<bool>(displayedCursor) ||
+            (cursor && (cursor.revision != displayedCursor.revision ||
+                        cursor.x != displayedCursor.x || cursor.y != displayedCursor.y));
         diagnosticRoot = useToplevel;
         const bool directFrame = directDesktop && directDesktop->Update();
         TryAttachZeroCopySurface(useToplevel);
@@ -1257,7 +1278,8 @@ void EglRenderer::RenderLoop() {
             EGLint curW = 0, curH = 0;
             eglQuerySurface(display_, surface_, EGL_WIDTH, &curW);
             eglQuerySurface(display_, surface_, EGL_HEIGHT, &curH);
-            if (curW == lastDrawW_ && curH == lastDrawH_ && !repaint_.NeedsRedraw(repaintRequest)) {
+            if (curW == lastDrawW_ && curH == lastDrawH_ && !cursorChanged &&
+                !repaint_.NeedsRedraw(repaintRequest)) {
                 loopCount++;
                 ++skipFrames_;   // 诊断: 统计跳过 swap 的帧数
                 if (loopDiagnostics) {
@@ -1267,7 +1289,7 @@ void EglRenderer::RenderLoop() {
                 if (!waitForFrameTick()) break;
                 continue;
             }
-            OH_LOG_INFO(LOG_APP,
+            if (curW != lastDrawW_ || curH != lastDrawH_) OH_LOG_INFO(LOG_APP,
                         "[MW-RNDR] tl=%{public}u surface %{public}dx%{public}d -> %{public}dx%{public}d with no new frame, re-letterbox",
                         useToplevel, lastDrawW_, lastDrawH_, curW, curH);
         }
@@ -1369,6 +1391,7 @@ void EglRenderer::RenderLoop() {
             glDrawArrays(GL_TRIANGLES, 0, 6);
         }
 
+        uint64_t pointerExtent = 0;
         if (zeroCopySceneReady) DrawZeroCopyScene(&uploads);
         else for (auto& state : zeroCopyConsumers_) {
             auto& consumer = *state;
@@ -1415,6 +1438,10 @@ void EglRenderer::RenderLoop() {
             glUniformMatrix4fv(zeroCopyTransformLocation_, 1, GL_FALSE,
                                consumer.samplingTransform);
             glDrawArrays(GL_TRIANGLES, 0, 6);
+            if (consumer.layer.pointerWidth > 0 && consumer.layer.pointerHeight > 0) {
+                pointerExtent = static_cast<uint64_t>(consumer.layer.pointerWidth) << 32 |
+                    static_cast<uint32_t>(consumer.layer.pointerHeight);
+            }
             DumpZeroCopyLayerPixels(consumer, layerViewportX, layerViewportY,
                                     layerViewportW, layerViewportH);
 
@@ -1423,6 +1450,45 @@ void EglRenderer::RenderLoop() {
 
         if (directDesktop) directDesktop->Draw(useToplevel, frameW_, frameH_, letterbox_);
 
+        const FitRect cursorFit = GetInputLetterbox();
+        const bool drawCursor = cursor && cursorFit.dstW > 0 && cursorFit.dstH > 0;
+        if (drawCursor) {
+            if (!cursorTexture) {
+                glGenTextures(1, &cursorTexture);
+                glBindTexture(GL_TEXTURE_2D, cursorTexture);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, cursorTexture);
+            if (uploadedCursor != cursor.image.pixels) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cursor.image.width, cursor.image.height, 0,
+                             GL_RGBA, GL_UNSIGNED_BYTE, cursor.image.pixels->data());
+                uploadedCursor = cursor.image.pixels;
+            }
+            const int w = std::max(1, FitSizeDisplayW(cursorFit, cursor.image.surfaceWidth));
+            const int h = std::max(1, FitSizeDisplayH(cursorFit, cursor.image.surfaceHeight));
+            const int x = FitMapDisplayX(cursorFit, int64_t(cursor.x) - cursor.hotspotX - cursorFit.srcX);
+            const int y = FitMapDisplayY(cursorFit, int64_t(cursor.y) - cursor.hotspotY - cursorFit.srcY);
+            glViewport(x, drawH - y - h, w, h);
+            glUseProgram(program_);
+            glUniform1i(glGetUniformLocation(program_, "uTex"), 0);
+            glUniform1f(glGetUniformLocation(program_, "uForceOpaque"), 0.f);
+            glUniform3fv(glGetUniformLocation(program_, "uSampleU"), 1, cursor.image.sampling.u.data());
+            glUniform3fv(glGetUniformLocation(program_, "uSampleV"), 1, cursor.image.sampling.v.data());
+            glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void*)0);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void*)8);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glDisable(GL_BLEND);
+        }
+
         const uint64_t swapStartedUs = PerfNowUs();
         if (renderPaused_.load(std::memory_order_acquire)) continue;
         const bool swapOk = eglSwapBuffers(display_, surface_) == EGL_TRUE;
@@ -1430,6 +1496,9 @@ void EglRenderer::RenderLoop() {
         // 记录"这次真正上屏的绘制尺寸" — 无帧循环据此判断当前 surface 是否已经
         // 与画面不一致 (不一致就重绘)。swap 失败时不记录, 下一轮会再试。
         if (swapOk) {
+            displayedCursor = drawCursor ? cursor : CursorOverlay{};
+            seat->ReportCursorPresented(useToplevel, displayedCursor);
+            presentedPointerExtent_.store(pointerExtent);
             repaint_.DidPresent(repaintRequest);
             gAcceptedPresents.fetch_add(1, std::memory_order_relaxed);
             if (zeroCopyFrame) gAcceptedGpuPresents.fetch_add(1, std::memory_order_relaxed);
@@ -1476,12 +1545,13 @@ void EglRenderer::RenderLoop() {
             perf.Add(useToplevel, takeUs, uploads.cpuUs, frameEndedUs - swapStartedUs,
                      frameEndedUs - frameStartedUs, uploads.bytes, swapOk, uploads.calls, uploads.timeEnabled);
         }
-        fps.Tick();
+        if (haveFrame && swapOk) fps.Tick();
         loopCount++;
         if (!waitForFrameTick()) break;
     }
 
     directDesktop.reset();
+    if (cursorTexture) glDeleteTextures(1, &cursorTexture);
     ShutdownZeroCopyConsumer();
     if (nativeVsync) OH_NativeVSync_Destroy(nativeVsync);
 }

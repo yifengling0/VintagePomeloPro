@@ -527,7 +527,15 @@ bool DesktopCompositor::SnapshotGpuDesktopScene(const std::vector<GpuDesktopDire
         image.ownerSurfaceKey = key; image.parentToplevel = source.toplevel;
         image.subsurface = true;
         image.x = client->subsurfaceX; image.y = client->subsurfaceY;
-        if (!ComputeDirectViewport(client->directViewport, source.width, source.height,
+        auto viewport = client->directViewport;
+        // A native Vulkan swapchain may use Win32 logical pixels under DPI
+        // virtualization. Its declared Wayland client bounds are in desktop pixels.
+        if (viewport.destinationW == -1 && viewport.destinationH == -1 &&
+            client->directWidth > 0 && client->directHeight > 0) {
+            viewport.destinationW = client->directWidth;
+            viewport.destinationH = client->directHeight;
+        }
+        if (!ComputeDirectViewport(viewport, source.width, source.height,
                                    image.w, image.h, image.sampling)) continue;
         image.sourceW = source.width; image.sourceH = source.height;
         directDesktopSourceSizes_[key] = {image.w, image.h};
@@ -741,6 +749,16 @@ bool DesktopCompositor::SnapshotGpuDesktopScene(const std::vector<GpuDesktopDire
             native.push_back(std::move(source));
         }
         MergeZeroCopySceneLayers(out, native);
+    }
+    if (out.diagnosticSerial) {
+        size_t sampled = 0;
+        for (const auto& layer : out.layers) {
+            if (!layer.directSurfaceKey) continue;
+            if (sampled++ == 8) break;
+            OH_LOG_INFO(LOG_APP, "[SCENE-DIRECT] top=%{public}u image=%{public}dx%{public}d "
+                "destination=(%{public}d,%{public}d %{public}dx%{public}d)",
+                layer.parentToplevel, layer.sourceW, layer.sourceH, layer.x, layer.y, layer.w, layer.h);
+        }
     }
     for (auto it = cache.begin(); it != cache.end();)
         if (!used.count(it->first)) it = cache.erase(it); else ++it;

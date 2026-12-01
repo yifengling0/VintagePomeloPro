@@ -1,7 +1,9 @@
 #include "seat.h"
 #include "keymap_xkb.h"
 #include "input_manager.h"
+#include "pointer_extras.h"
 #include "compositor/wayland_server.h"
+#include "compositor/frame/surface_data.h"
 #include "proc/wine_process.h"
 #include <algorithm>
 #include <cstdio>
@@ -57,6 +59,83 @@ void Seat::SetCursorVisibilityCallback(CursorVisibilityCallback callback) {
     cursorVisibilityCallback_.store(callback);
 }
 
+void Seat::SetCursorPresentationCallback(CursorVisibilityCallback callback) {
+    cursorPresentationCallback_.store(callback);
+}
+
+void Seat::SetCursorImage(wl_resource* pointer, wl_resource* surface, int x, int y) {
+    cursorImagePointer_ = surface ? pointer : nullptr;
+    cursorImageSurface_ = surface;
+    std::lock_guard<std::mutex> lock(cursorMutex_);
+    const auto* data = surface ? static_cast<SurfaceData*>(wl_resource_get_user_data(surface)) : nullptr;
+    const CursorImage image = data ? data->cursorImage : CursorImage{};
+    const uint32_t owner = surface ? cursorFocusToplevel_ : 0;
+    if (cursor_.image.pixels == image.pixels && cursor_.owner == owner &&
+        cursor_.hotspotX == x && cursor_.hotspotY == y) return;
+    cursor_.image = image;
+    cursor_.owner = owner;
+    cursor_.hotspotX = x;
+    cursor_.hotspotY = y;
+    ++cursor_.revision;
+    if (!cursor_ && cursorPresentedOwner_) {
+        if (auto callback = cursorPresentationCallback_.load()) callback(false, cursorPresentedOwner_);
+        cursorPresentedOwner_ = 0;
+    }
+}
+
+void Seat::CommitCursorImage(wl_resource* surface, CursorImage image) {
+    auto* data = static_cast<SurfaceData*>(wl_resource_get_user_data(surface));
+    if (data) data->cursorImage = std::move(image);
+    if (cursorImageSurface_ == surface)
+        SetCursorImage(cursorImagePointer_, surface, cursor_.hotspotX, cursor_.hotspotY);
+}
+
+void Seat::ForgetCursorSurface(wl_resource* surface) {
+    if (cursorImageSurface_ == surface) SetCursorImage(nullptr, nullptr, 0, 0);
+    ClearCursorFocus(surface);
+}
+
+void Seat::SetCursorPosition(uint32_t owner, uint32_t output, int x, int y) {
+    std::lock_guard<std::mutex> lock(cursorMutex_);
+    cursorPositionOwner_ = owner;
+    cursorOutput_ = output;
+    cursor_.x = x;
+    cursor_.y = y;
+}
+
+void Seat::ClearCursorPosition(uint32_t output) {
+    std::lock_guard<std::mutex> lock(cursorMutex_);
+    if (output != cursorOutput_) return;
+    cursorPositionOwner_ = cursorOutput_ = 0;
+    if (!cursorPresentedOwner_) return;
+    if (auto callback = cursorPresentationCallback_.load()) callback(false, cursorPresentedOwner_);
+    cursorPresentedOwner_ = 0;
+}
+
+CursorOverlay Seat::GetCursorOverlay(uint32_t output) {
+    std::lock_guard<std::mutex> lock(cursorMutex_);
+    return cursorOverlayEnabled_ && output && output == cursorOutput_ &&
+        cursorPositionOwner_ == cursor_.owner ? cursor_ : CursorOverlay{};
+}
+
+void Seat::SetCursorOverlayEnabled(bool enabled) {
+    std::lock_guard<std::mutex> lock(cursorMutex_);
+    cursorOverlayEnabled_ = enabled;
+}
+
+void Seat::ReportCursorPresented(uint32_t output, const CursorOverlay& cursor) {
+    std::lock_guard<std::mutex> lock(cursorMutex_);
+    if (output != cursorOutput_ || (cursor && (!cursorOverlayEnabled_ ||
+        cursor.revision != cursor_.revision || cursor.owner != cursorPositionOwner_))) return;
+    const uint32_t owner = cursor ? cursor.owner : 0;
+    if (owner == cursorPresentedOwner_) return;
+    if (auto callback = cursorPresentationCallback_.load()) {
+        if (cursorPresentedOwner_) callback(false, cursorPresentedOwner_);
+        if (owner) callback(true, owner);
+    }
+    cursorPresentedOwner_ = owner;
+}
+
 void Seat::UpdateCursorVisibility(wl_resource* hiddenBy) {
     const bool changed = (cursorHiddenBy_ == nullptr) != (hiddenBy == nullptr);
     cursorHiddenBy_ = hiddenBy;
@@ -68,22 +147,30 @@ void Seat::UpdateCursorVisibility(wl_resource* hiddenBy) {
 }
 
 void Seat::SetCursorFocus(uint32_t toplevel, wl_resource* surface, uint32_t serial) {
-    if (cursorFocusSurface_ != surface || cursorFocusToplevel_ != toplevel) ClearCursorFocus();
+    const bool changed = cursorFocusSurface_ != surface || cursorFocusToplevel_ != toplevel;
+    if (changed) {
+        SetCursorImage(nullptr, nullptr, 0, 0);
+        UpdateCursorVisibility(nullptr);
+    }
     cursorFocusSurface_ = surface;
     cursorFocusToplevel_ = toplevel;
     cursorEnterSerial_ = serial;
+    if (changed) PointerExtras::GetInstance()->RefreshHostCursorLock();
 }
 
 void Seat::ClearCursorFocus(wl_resource* surface) {
     if (surface && surface != cursorFocusSurface_) return;
+    const bool hadFocus = cursorFocusSurface_ != nullptr;
+    SetCursorImage(nullptr, nullptr, 0, 0);
     UpdateCursorVisibility(nullptr);
     cursorFocusSurface_ = nullptr;
     cursorFocusToplevel_ = 0;
     cursorEnterSerial_ = 0;
+    if (hadFocus) PointerExtras::GetInstance()->RefreshHostCursorLock();
 }
 
 void Seat::pointer_set_cursor(wl_client* client, wl_resource* pointer, uint32_t serial,
-                              wl_resource* cursorSurface, int32_t, int32_t) {
+                              wl_resource* cursorSurface, int32_t hotspotX, int32_t hotspotY) {
     auto* self = static_cast<Seat*>(wl_resource_get_user_data(pointer));
     if (!self->cursorFocusSurface_ || serial != self->cursorEnterSerial_ ||
         client != wl_resource_get_client(self->cursorFocusSurface_)) return;
@@ -95,8 +182,7 @@ void Seat::pointer_set_cursor(wl_client* client, wl_resource* pointer, uint32_t 
         WineProcessEntry process{};
         if (QueryProcessSnapshot(pid, &process) && process.desktopShell) return;
     }
-    // A null surface requests invisibility. A non-null surface restores the
-    // host pointer, which owns cursor rendering in this compositor.
+    self->SetCursorImage(pointer, cursorSurface, hotspotX, hotspotY);
     self->UpdateCursorVisibility(cursorSurface ? nullptr : pointer);
 }
 
@@ -247,6 +333,7 @@ void Seat::seat_release(wl_client*, wl_resource* r) {
 // -- resource destructors --
 void Seat::pointer_destroy(wl_resource* r) {
     auto* self = static_cast<Seat*>(wl_resource_get_user_data(r));
+    if (self->cursorImagePointer_ == r) self->SetCursorImage(nullptr, nullptr, 0, 0);
     if (self->cursorHiddenBy_ == r) self->UpdateCursorVisibility(nullptr);
     {
         std::lock_guard<std::mutex> lk(self->ptrResMutex_);

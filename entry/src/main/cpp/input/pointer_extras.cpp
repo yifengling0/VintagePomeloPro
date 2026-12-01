@@ -1,4 +1,5 @@
 #include "pointer_extras.h"
+#include "seat.h"
 
 #include "protocols/pointer-constraints-unstable-v1-server-protocol.h"
 #include "protocols/pointer-warp-v1-server-protocol.h"
@@ -98,11 +99,6 @@ void PointerExtras::constr_lock_pointer(wl_client*, wl_resource*, uint32_t id,
                                         wl_resource* surface, wl_resource* pointer,
                                         wl_resource* region, uint32_t lifetime) {
     auto* self = GetInstance();
-    // surface → toplevelId (锁外算: FindToplevelBySurface 自持 toplevelSurfaceMutex_,
-    // 与 self->mutex_ 是两把独立锁, 但不要嵌套持锁)
-    // 6A: 直呼注入的 ToplevelManager (原 WaylandServer::FindToplevelIdBySurface 转发;
-    // 本函数是 static, 经单例取装配引用 — 与 self->mutex_ 同访问模式)
-    const uint32_t tl = self->tmgr_->FindToplevelBySurface(surface);
     wl_resource* res = wl_resource_create(wl_resource_get_client(pointer),
                                           &zwp_locked_pointer_v1_interface, 1, id);
     wl_resource_set_implementation(res, &kLockedImpl, nullptr,
@@ -118,11 +114,11 @@ void PointerExtras::constr_lock_pointer(wl_client*, wl_resource*, uint32_t id,
         c.type = ConstraintType::Lock;
         c.surface = surface;
         c.res = res;
-        c.toplevelId = tl;
         v.push_back(c);
     }
     // Wine 总在 surface 有焦点时请求 → 立即激活 (参照 weston: focus 满足即激活)
     zwp_locked_pointer_v1_send_locked(res);
+    self->RefreshHostCursorLock();
     OH_LOG_INFO(LOG_APP, "[PtrExt] LOCK pointer on surf=%{public}p lifetime=%{public}u",
                 static_cast<void*>(surface), lifetime);
     // Lock 约束 ≠ 相对模式 (红警2 主菜单光标可见+挂约束, 原在此冻结
@@ -134,9 +130,6 @@ void PointerExtras::constr_confine_pointer(wl_client*, wl_resource*, uint32_t id
                                            wl_resource* surface, wl_resource* pointer,
                                            wl_resource* region, uint32_t lifetime) {
     auto* self = GetInstance();
-    // 6A: 直呼注入的 ToplevelManager (原 WaylandServer::FindToplevelIdBySurface 转发;
-    // static 函数经单例取装配引用, 同 self->mutex_ 模式)
-    const uint32_t tl = self->tmgr_->FindToplevelBySurface(surface);
     wl_resource* res = wl_resource_create(wl_resource_get_client(pointer),
                                           &zwp_confined_pointer_v1_interface, 1, id);
     wl_resource_set_implementation(res, &kConfinedImpl, nullptr,
@@ -151,10 +144,10 @@ void PointerExtras::constr_confine_pointer(wl_client*, wl_resource*, uint32_t id
         c.type = ConstraintType::Confine;
         c.surface = surface;
         c.res = res;
-        c.toplevelId = tl;
         v.push_back(c);
     }
     zwp_confined_pointer_v1_send_confined(res);
+    self->RefreshHostCursorLock();
     OH_LOG_INFO(LOG_APP, "[PtrExt] CONFINE pointer on surf=%{public}p lifetime=%{public}u",
                 static_cast<void*>(surface), lifetime);
 }
@@ -201,11 +194,7 @@ void PointerExtras::OnConstraintResourceDestroyed(wl_resource* r) {
         const auto sink = self->warpSink_;
         if (sink) sink(gone.surface, gone.hintX, gone.hintY);
     }
-    // 注: Lock 约束销毁不再触发解锁 — 宿主冻结只挂在 relative_pointer
-    // 创建上, 约束销毁 (wine 退出相对的同一批里先于 relative 销毁, 且
-    // 红警2 主菜单"可见光标+挂 Lock"本就不冻结) 在此解锁只会有两种结果:
-    // 未锁 (无操作) 或提前解 (relative 对象仍存活, 光标提前恢复)。
-    // 解锁统一在 OnRelativePointerDestroyed (剩余 0 个时)。
+    self->RefreshHostCursorLock();
     OH_LOG_INFO(LOG_APP, "[PtrExt] constraint destroyed type=%{public}d surf=%{public}p hint=%{public}d",
                 static_cast<int>(gone.type), static_cast<void*>(gone.surface),
                 gone.hasHint ? 1 : 0);
@@ -268,56 +257,52 @@ void PointerExtras::relmgr_get_relative_pointer(wl_client* client, wl_resource*,
     wl_resource* res = wl_resource_create(client, &zwp_relative_pointer_v1_interface, 1, id);
     wl_resource_set_implementation(res, &kRelativeImpl, nullptr,
         [](wl_resource* r) { OnRelativePointerDestroyed(r); });
-    uint32_t tl = 0;
-    size_t total = 0;
+    size_t total;
     {
         std::lock_guard<std::mutex> lk(self->mutex_);
         self->relativePointers_.push_back({res, pointer, client});
-        self->cursorLockClient_ = client;
         total = self->relativePointers_.size();
-        for (const auto& c : self->constraints_)
-            if (c.type == ConstraintType::Lock && wl_resource_get_client(c.surface) == client) {
-                tl = c.toplevelId;
-                break;
-            }
     }
-    OH_LOG_INFO(LOG_APP, "[PtrExt] relative_pointer created (bind ptr=%{public}p, total=%{public}zu) tl=%{public}u",
-                static_cast<void*>(pointer), total, tl);
+    OH_LOG_INFO(LOG_APP, "[PtrExt] relative_pointer created (bind ptr=%{public}p, total=%{public}zu)",
+                static_cast<void*>(pointer), total);
     if (self->relativeBaselineSink_) self->relativeBaselineSink_("relative-pointer-created");
-    // 冻结/隐藏 host 光标改挂在这里 (原挂 constr_lock_pointer — Lock 约束
-    // 存在 ≠ 相对模式: 红警2 主菜单光标可见也挂约束, 误冻结 6.5 分钟)。
-    // relative_pointer 对象是 wine 侧 needs_relative 判定 (光标隐藏+约束+
-    // 焦点一致) 的产物, 只有真相对模式 (war3/PAL2 全屏) 才会创建 → 冻结
-    // 判据正确; 红警2 主菜单不建对象 → 不冻结。
-    self->ApplyHostCursorLock(true, tl);
+    self->RefreshHostCursorLock();
 }
 
 void PointerExtras::OnRelativePointerDestroyed(wl_resource* r) {
     auto* self = GetInstance();
-    size_t remaining = 0;
-    bool release = false;
+    size_t remaining;
     {
         std::lock_guard<std::mutex> lk(self->mutex_);
-        auto& v = self->relativePointers_;
-        v.erase(std::remove_if(v.begin(), v.end(),
-                               [r](const RelativePointer& entry) {
-                                   return entry.resource == r;
-                               }), v.end());
-        remaining = v.size();
-        // A desktop/Steam relative object can outlive the active game's
-        // object. Only the active client's remaining objects retain its lock.
-        if (self->cursorLockClient_ && std::none_of(v.begin(), v.end(),
-                [&](const RelativePointer& entry) { return entry.client == self->cursorLockClient_; })) {
-            self->cursorLockClient_ = nullptr;
-            release = true;
-        }
+        auto& pointers = self->relativePointers_;
+        pointers.erase(std::remove_if(pointers.begin(), pointers.end(),
+                                     [r](const RelativePointer& entry) { return entry.resource == r; }),
+                       pointers.end());
+        remaining = pointers.size();
     }
     OH_LOG_INFO(LOG_APP, "[PtrExt] relative_pointer destroyed (remaining=%{public}zu)", remaining);
     if (self->relativeBaselineSink_) self->relativeBaselineSink_("relative-pointer-destroyed");
-    // 同一 client 的多个对象共享锁；其他客户端不会阻止该游戏恢复光标。
-    if (release) {
-        self->ApplyHostCursorLock(false, 0);
+    self->RefreshHostCursorLock();
+}
+
+void PointerExtras::RefreshHostCursorLock() {
+    auto* focus = Seat::GetInstance()->CursorFocusSurface();
+    uint32_t toplevelId = 0;
+    if (focus && resolver_ && resolver_->IsSurfaceAlive(focus)) {
+        const uint32_t mappedId = tmgr_->FindToplevelBySurface(focus);
+        if (mappedId && mappedId != *desktopRootToplevelId_) {
+            auto* client = wl_resource_get_client(focus);
+            std::lock_guard<std::mutex> lk(mutex_);
+            const bool constrained = std::any_of(constraints_.begin(), constraints_.end(),
+                [focus](const Constraint& constraint) {
+                    return constraint.type == ConstraintType::Lock && constraint.surface == focus;
+                });
+            const bool relative = std::any_of(relativePointers_.begin(), relativePointers_.end(),
+                [client](const RelativePointer& pointer) { return pointer.client == client; });
+            if (constrained && relative) toplevelId = mappedId;
+        }
     }
+    ApplyHostCursorLock(toplevelId != 0, toplevelId);
 }
 
 bool PointerExtras::HasRelativePointerForSurface(wl_resource* surface) const {
@@ -366,12 +351,34 @@ void PointerExtras::RegisterHostWindow(int32_t windowId) {
         v.push_back(windowId);
         OH_LOG_INFO(LOG_APP, "[PtrExt] host window registered: %{public}d (total=%{public}zu)",
                     windowId, v.size());
+        if (self->etsLockNotified_ && !self->lockedWindowId_) {
+            ++self->cursorLockGeneration_;
+            self->StartCursorLockWorkerLocked();
+        }
     }
 }
 
 void PointerExtras::SetPointerLockCallback(std::function<void(bool, uint32_t)> cb) {
     std::lock_guard<std::mutex> lk(mutex_);
     lockCallback_ = std::move(cb);
+}
+
+void PointerExtras::NotePhysicalPointerMotion(uint32_t toplevelId) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (physicalPointerToplevelId_ == toplevelId) return;
+    physicalPointerToplevelId_ = toplevelId;
+    if (etsLockNotified_) {
+        ++cursorLockGeneration_;
+        StartCursorLockWorkerLocked();
+    }
+}
+
+void PointerExtras::SetHostCursorForcedVisible(bool visible) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (hostCursorForcedVisible_ == visible) return;
+    hostCursorForcedVisible_ = visible;
+    ++cursorLockGeneration_;
+    StartCursorLockWorkerLocked();
 }
 
 void PointerExtras::ApplyHostCursorLock(bool lock, uint32_t toplevelId) {
@@ -392,18 +399,23 @@ void PointerExtras::ApplyHostCursorLock(bool lock, uint32_t toplevelId) {
     // 旧方案为每个请求另开线程并在解锁排队时清 actual window；晚到的
     // LockCursor 会在解锁后重新冻结光标。actual window 现在只由 worker
     // 修改，过期的锁定成功会在下一轮立即解除，不回报旧的 locked=true。
-    {
-        std::lock_guard<std::mutex> lk(mutex_);
-        etsLockNotified_ = lock;
-        lockedToplevelId_ = lock ? toplevelId : 0;
-        cursorLockIsShell_ = isShell;
-        ++cursorLockGeneration_;
-        if (cursorLockWorkerRunning_) return;
-        cursorLockWorkerRunning_ = true;
-    }
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (etsLockNotified_ == lock && lockedToplevelId_ == toplevelId && cursorLockIsShell_ == isShell)
+        return;
+    if (!lock && physicalPointerToplevelId_ == lockedToplevelId_) physicalPointerToplevelId_ = 0;
+    etsLockNotified_ = lock;
+    lockedToplevelId_ = lock ? toplevelId : 0;
+    cursorLockIsShell_ = isShell;
+    ++cursorLockGeneration_;
+    StartCursorLockWorkerLocked();
+}
+
+void PointerExtras::StartCursorLockWorkerLocked() {
+    if (cursorLockWorkerRunning_) return;
+    cursorLockWorkerRunning_ = true;
     std::thread([this]() {
         for (;;) {
-            bool requested, shell;
+            bool requested, capture;
             uint32_t tl;
             uint64_t generation;
             int32_t actual;
@@ -412,22 +424,25 @@ void PointerExtras::ApplyHostCursorLock(bool lock, uint32_t toplevelId) {
             {
                 std::lock_guard<std::mutex> lk(mutex_);
                 requested = etsLockNotified_;
-                shell = cursorLockIsShell_;
                 tl = lockedToplevelId_;
+                // Synthetic enter on the first frame can precede the actual
+                // game window. Wait for physical motion delivered to the game.
+                capture = requested && !hostCursorForcedVisible_ &&
+                    !cursorLockIsShell_ && physicalPointerToplevelId_ == tl;
                 generation = cursorLockGeneration_;
                 actual = lockedWindowId_;
                 ids = hostWindowIds_;
                 cb = lockCallback_;
             }
             // Do not hold mutex_ over window-service IPC or the JS callback.
-            if (actual && (!requested || shell)) {
+            if (actual && !capture) {
                 const int32_t ret = OH_WindowManager_UnlockCursor(actual);
                 OH_LOG_INFO(LOG_APP, "[PtrExt] host cursor UNLOCKED win=%{public}d ret=%{public}d", actual, ret);
                 std::lock_guard<std::mutex> lk(mutex_);
                 lockedWindowId_ = 0;
                 actual = 0;
             }
-            if (requested && !shell && !actual) {
+            if (capture && !actual) {
                 for (int32_t id : ids) {
                     const int32_t ret = OH_WindowManager_LockCursor(id, false);
                     if (ret == 0) {

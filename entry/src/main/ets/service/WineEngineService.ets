@@ -41,6 +41,8 @@ const SDL_PLAYBACK_ENVIRONMENT: string[] = [
 ];
 const FILES_BASE = '/data/storage/el2/base/files';
 const WINE_ROOT = FILES_BASE + '/wine';
+const BUILTIN_TEST_SOURCE = WINE_ROOT + '/builtin-tests/';
+const VKD3D_TEST_SOURCE = WINE_ROOT + '/vkd3d/demos/';
 const WINE_BIN = WINE_ROOT + '/bin';
 const WINE_LIB = WINE_BIN + '/x86_64-unix';
 const MOBILEGL_RAWFILE = 'mobilegl/opengl32.dll';
@@ -1046,6 +1048,30 @@ export class WineEngineService {
       hilog.warn(DOMAIN, '[ENG]', 'launchExecutable skipped exe=%{public}s state=%{public}s',
         executable, this.state);
       return { pid: -1, sessionId: '', reused: false };
+    }
+    const vkd3dTest = executable.startsWith(VKD3D_TEST_SOURCE);
+    if (vkd3dTest || executable.startsWith(BUILTIN_TEST_SOURCE)) {
+      const filename = executable.substring((vkd3dTest ? VKD3D_TEST_SOURCE : BUILTIN_TEST_SOURCE).length);
+      const validTest = vkd3dTest ? filename === 'triangle.exe' || filename === 'gears.exe' :
+        /^winehua_[a-z0-9_]+\.exe$/.test(filename);
+      if (!validTest) {
+        throw new Error('内建测试程序路径无效');
+      }
+      const prefix = this.activePrefixMode === 'clean' ? FILES_BASE + '/containers/clean/prefix' : PREFIX_DIR;
+      const directory = prefix + '/drive_c/vpp-builtin-tests';
+      const destination = directory + '/' + filename;
+      const staging = destination + '.tmp';
+      ensureDirectory(directory);
+      try {
+        fs.copyFileSync(executable, staging);
+        fs.renameSync(staging, destination);
+      } catch (error) {
+        try { fs.unlinkSync(staging); } catch (_) {}
+        hilog.error(DOMAIN, TAG, 'Built-in test copy failed: %{public}s', JSON.stringify(error));
+        throw new Error('无法准备内建测试程序');
+      }
+      workingDirectory = 'C:\\vpp-builtin-tests';
+      executable = workingDirectory + '\\' + filename;
     }
     // Batch files need Wine's command interpreter. This still uses the exact
     // same runWineExe -> process broker -> BuildWineEnv path as explorer.exe;

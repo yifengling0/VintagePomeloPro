@@ -107,32 +107,38 @@ if (m.prepareWineDpi) {
   m.setOutputScalePercent(100);
   m.syncOutputSize(screen.width, screen.height);
   m.prepareWineDpi(100);
-  assert.strictEqual(dpis.at(-1),264,'Pro S uses its measured physical DPI');
+  assert.strictEqual(dpis.at(-1),182,'Pro S follows the system UI scale');
   assert.deepStrictEqual(last(),[3120,2080],'DPI does not change desktop pixels');
   screen={width:2560,height:1600,densityPixels:2.375,xDPI:344.406,yDPI:344.042};
   m.syncOutputSize(screen.width, screen.height);
   m.prepareWineDpi(100);
-  assert.strictEqual(dpis.at(-1),240,'Mini retains space for Windows dialogs');
+  assert.strictEqual(dpis.at(-1),192,'Mini retains a 1280x800 logical desktop');
   m.prepareWineDpi(150);
-  assert.strictEqual(dpis.at(-1),160,'startup accounts for stored output scale');
+  assert.strictEqual(dpis.at(-1),128,'presentation scaling is compensated once');
+  settings.desktopWindowMode='floating';
+  m.prepareWineDpi(100);
+  assert.strictEqual(dpis.at(-1),228,'floating windows follow system density without the fullscreen cap');
+  settings.desktopWindowMode='fullscreen';
   screen={id:0,width:1920,height:1080,densityPixels:1.25,xDPI:0,yDPI:0};
   m.syncOutputSize(screen.width, screen.height);
   m.prepareWineDpi(100);
-  assert.strictEqual(dpis.at(-1),120,'system density is the fallback');
+  assert.strictEqual(dpis.at(-1),120,'density sets the scale of a standard desktop');
   if (m.getWineLaunchDisplay) {
     const external = {id:7,width:3840,height:2160,densityPixels:1.5,xDPI:320,yDPI:320};
+    managed=true;
     m.mainWindow = {getWindowProperties:()=>({displayId:7})};
     global.display.getDisplayByIdSync = id => {
       assert.strictEqual(id,7);
       return external;
     };
     m.prepareWineDpi(100);
-    assert.strictEqual(dpis.at(-1),320,'external display uses its own DPI and ignores cached internal geometry');
+    assert.strictEqual(dpis.at(-1),144,'external display uses its own system UI scale');
     m.prepareOutputForOrientation(settings.desktopOrientation);
     assert.deepStrictEqual(last(),[3840,2160],'initial output follows the launcher onto the external display');
     global.display.getDisplayByIdSync = () => { throw new Error('display disconnected'); };
     m.prepareWineDpi(100);
     assert.strictEqual(dpis.at(-1),120,'a disconnected external display falls back to the default');
+    managed=false;
   }
   global.display.getDefaultDisplaySync=()=>{ throw new Error('display unavailable'); };
   m.prepareWineDpi(100);

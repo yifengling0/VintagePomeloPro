@@ -378,6 +378,9 @@ struct WineWindow {
     .defaultFocus(true)
 
     // -- 鼠标事件 --
+    .onHover((hovered: boolean): void => {
+      if (!hovered) testNapi.clearGuestCursorPosition(this.toplevelId);
+    })
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Press) HostWindowTasks.getInstance().noteInteraction(this.toplevelId);
       if (this.toplevelId <= 0) return;

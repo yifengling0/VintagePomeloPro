@@ -122,6 +122,7 @@ static void wh_set_direct_drawable(wl_client* client, wl_resource*, wl_resource*
 {
     auto* sd = sd_from_surface(resource);
     if (!sd || wl_resource_get_client(resource) != client || !gServer->IsDesktopMode()) return;
+    auto lock = gTmgr->Lock();
     if (!owner) { sd->directVisible = false; return; }
     auto* parent = sd_from_surface(owner);
     if (!parent || wl_resource_get_client(owner) != client ||
@@ -130,10 +131,11 @@ static void wh_set_direct_drawable(wl_client* client, wl_resource*, wl_resource*
     sd->directOwnerKey = parent->surfaceKey;
     sd->directGeneration = DirectWineDrawableDeclared(sd->clientPid, parent->toplevelId,
                                                      sd->protocolId, width, height);
+    sd->directWidth = width;
+    sd->directHeight = height;
     sd->directVisible = visible && sd->directGeneration;
     // Register even GPU-only children in the existing protocol stacking list.
     // place_above/place_below and software menus then retain their exact order.
-    auto lock = gTmgr->Lock();
     auto& compositor = gServer->GetDesktopCompositor();
     uint32_t existingTop = 0;
     DisplayPolicy::SubsurfaceRoute route = DisplayPolicy::SubsurfaceRoute::DesktopLayer;

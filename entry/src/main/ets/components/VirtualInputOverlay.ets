@@ -18,15 +18,15 @@ import { AppSettingsStore } from '../service/AppSettingsStore';
 import { ThemeSettingsListener, ThemeSettingsService } from '../service/ThemeSettingsService';
 import { consoleColors } from '../service/SkinColors';
 import { InputDispatcher } from '../service/InputDispatcher';
-import { WineWindowManager } from '../service/WineWindowManager';
+import { HostCursorMode, WineWindowManager } from '../service/WineWindowManager';
 import { InputEventGate } from '../service/InputEventGate';
 import { InputOverlayWindowCoordinator } from '../service/InputOverlayWindowCoordinator';
 import { mapMouseButton } from '../common/MouseMap';
-import { display } from '@kit.ArkUI';
+import { display, promptAction } from '@kit.ArkUI';
 import testNapi from 'libentry.so';
 
 type ToolbarAction = 'toolbar' | 'editor' | 'mapping' | 'controls' | 'mouse' | 'keyboard' | 'clipboard' |
-  'home' | 'launcher' | 'fullscreen' | 'wake';
+  'home' | 'launcher' | 'fullscreen' | 'cursor' | 'wake';
 
 interface KeyboardShieldRect {
   left: number;
@@ -90,6 +90,7 @@ export struct VirtualInputOverlay {
   @Prop @Watch('onControlBarPositionChanged') controlBarPositionY: number = 0;
   @Prop @Watch('onControlBarPositionChanged') showDesktopFullscreen: boolean = false;
   @StorageProp('vdImmersive') private desktopFullscreen: boolean = false;
+  @StorageProp('vpp.hostCursorMode') private hostCursorMode: HostCursorMode = 'auto';
   @Prop @Watch('onTouchpadModeChanged') touchpadMode: boolean = false;
   /** 触摸板箭头指针；关闭后仍移动与点击，只是不画光标。 */
   @Prop showCursor: boolean = true;
@@ -2007,7 +2008,7 @@ export struct VirtualInputOverlay {
 
   private toolbarActions(): ToolbarAction[] {
     const actions: ToolbarAction[] = [
-      this.desktopFloatingFullscreen ? 'home' : 'launcher', 'editor', 'controls', 'mouse', 'keyboard', 'clipboard'
+      this.desktopFloatingFullscreen ? 'home' : 'launcher', 'editor', 'controls', 'mouse', 'cursor', 'keyboard', 'clipboard'
     ];
     if (this.showDesktopFullscreen) actions.push('fullscreen');
     return actions;
@@ -2113,6 +2114,10 @@ export struct VirtualInputOverlay {
       this.onTouchpadModeChange(nextTouchpadMode);
       return;
     }
+    if (action === 'cursor') {
+      this.openHostCursorMenu();
+      return;
+    }
     if (action === 'keyboard') {
       this.onToggleHostKeyboard();
       return;
@@ -2145,6 +2150,24 @@ export struct VirtualInputOverlay {
     this.toolbarExpanded = !this.toolbarExpanded;
     this.applyConfiguredToolbarPosition();
     this.startToolbarAutoHide();
+  }
+
+  private openHostCursorMenu(): void {
+    const manager = WineWindowManager.getInstance();
+    manager.setHostCursorMenuOpen(true);
+    promptAction.showActionMenu({
+      title: '系统光标',
+      buttons: [
+        { text: (this.hostCursorMode === 'show' ? '✓ ' : '') + '始终显示', color: $r('sys.color.ohos_id_color_text_primary') },
+        { text: (this.hostCursorMode === 'auto' ? '✓ ' : '') + '自动', color: $r('sys.color.ohos_id_color_text_primary') },
+        { text: (this.hostCursorMode === 'hide' ? '✓ ' : '') + '游戏窗口内隐藏',
+          color: $r('sys.color.ohos_id_color_text_primary') }
+      ]
+    }).then((result): void => {
+      if (result.index === 0) manager.setHostCursorMode('show');
+      else if (result.index === 1) manager.setHostCursorMode('auto');
+      else if (result.index === 2) manager.setHostCursorMode('hide');
+    }).catch((): void => {}).finally((): void => manager.setHostCursorMenuOpen(false));
   }
 
   private handleToolbarButtonTouch(event: TouchEvent, action: () => void): void {
@@ -2369,6 +2392,28 @@ export struct VirtualInputOverlay {
   }
 
   @Builder
+  private SystemCursorButton() {
+    Button({ type: ButtonType.Circle }) {
+      Column({ space: 0 }) {
+        Image($r('app.media.virtual_mouse_arrow')).width(17).height(17).objectFit(ImageFit.Contain)
+        Text(this.hostCursorMode === 'auto' ? 'AUTO' : this.hostCursorMode === 'show' ? 'ON' : 'OFF')
+          .fontSize(7).fontWeight(FontWeight.Bold).fontColor(this.themeToolbarText)
+      }
+    }
+    .width(36).height(36)
+    .backgroundColor(this.hostCursorMode === 'auto' ? this.themeToolbarBackground : this.overlayArgb(this.themeAccent, 0.36))
+    .border({ width: 1, color: this.toolbarBorderColor() })
+    .shadow({ radius: 8, color: '#66000000', offsetX: 0, offsetY: 2 })
+    .id('wine-input-system-cursor')
+    .accessibilityText(this.hostCursorMode === 'auto' ? '系统光标，自动' :
+      this.hostCursorMode === 'show' ? '系统光标，始终显示' : '系统光标，游戏窗口内隐藏')
+    .hitTestBehavior(HitTestMode.Block)
+    .onTouch((event: TouchEvent): void => this.handleToolbarButtonTouch(event, (): void => this.runToolbarAction('cursor')))
+    .onMouse((event: MouseEvent): void => this.handleToolbarButtonMouse(event, (): void => this.runToolbarAction('cursor')))
+    .onClick((): void => this.invokeToolbarButtonAction((): void => this.runToolbarAction('cursor')))
+  }
+
+  @Builder
   private ExpandedToolbarButtons() {
     // 浮窗模式全屏态: 压缩按钮 (放最左边) — 缩回 Index 悬浮窗 (经 AppStorage 通知 Index)
     if (this.desktopFloatingFullscreen) {
@@ -2387,6 +2432,7 @@ export struct VirtualInputOverlay {
       '#FFFFFFFF', '#44FFFFFF', false, (): void => this.runToolbarAction('editor'))
     this.ControlsVisibilityButton()
     this.TouchpadModeButton()
+    this.SystemCursorButton()
     this.HostKeyboardButton()
     this.ControlBarButton($r('sys.symbol.text_clipboard'), 'wine-input-clipboard', false,
       '#FFFFFFFF', '#44FFFFFF', false, (): void => this.runToolbarAction('clipboard'))

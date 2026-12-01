@@ -243,7 +243,8 @@ export const setToplevelCallback: (cb: (id: number, event: string, data: string)
 export const setImeCallback: (cb: (active: number, x: number, y: number, w: number, h: number) => void) => void;
 export const registerHostWindow: (windowId: number) => void;
 export const dumpWindowLayout: (displayId?: number) => void;
-export const setPointerLockCallback: (cb: (active: boolean, toplevelId: number, relative: boolean) => void) => void;
+export const setPointerLockCallback: (cb: (active: boolean, toplevelId: number,
+  relative: boolean, drawn: boolean) => void) => void;
 export const sendImeCommit: (text: string) => void;
 export const sendImePreedit: (text: string, start: number, end: number) => void;
 export const imeBackspace: () => void;
@@ -308,6 +309,8 @@ export const sendScrollEvent: (toplevelId: number, axis: number, value: number, 
 export const notifyToplevelResize: (toplevelId: number, w: number, h: number, resizing?: boolean) => void;
 export const notifyToplevelResizeEnd: (toplevelId: number) => void;
 export const setToplevelVisible: (toplevelId: number, visible: boolean) => void;
+export const clearGuestCursorPosition: (outputToplevelId: number) => void;
+export const setHostCursorForcedVisible: (visible: boolean) => void;
 export const getWineStartupState: () => string;
 export const getProcessList: () => Array<{pid: number, name: string, path: string, state: string, desktopShell: boolean}>;
 export const killProcess: (pid: number) => boolean;

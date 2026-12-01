@@ -932,8 +932,16 @@ for profile, runtime in manifest['runtimes'].items():
                                      for dll in sorted(directory.glob('*.dll'))}
 path.write_text(json.dumps(manifest, indent=2) + '\n')
 PYDXVK
-    # Suite 编排定义由 automation/smoke.py 产出 (smoke/tests + smoke/suites),
-    # 见 assemble 尾部的载荷拷贝。
+    # The release catalog launches these programs from the extracted runtime.
+    # Keep the interactive programs available without the diagnostic suites.
+    local builtin_test_dir="$wine_data/builtin-tests"
+    local builtin_test_cc="$LLVM_MINGW/bin/x86_64-w64-mingw32-clang"
+    install -D -m 0644 "$BUILD_DIR/smoke-payload/x64-fex/winehua_d3d_switch_cube.exe" \
+        "$builtin_test_dir/winehua_d3d_switch_cube.exe"
+    "$builtin_test_cc" -O2 -s -mconsole "$WINE_SRC/programs/winehua_graphics_smoke/main.c" \
+        -o "$builtin_test_dir/winehua_graphics_smoke.exe" -lopengl32 -luser32 -lgdi32
+    "$builtin_test_cc" -O2 -s -mconsole "$WINE_SRC/programs/winehua_audio_smoke/main.c" \
+        -o "$builtin_test_dir/winehua_audio_smoke.exe" -lole32 -lwinmm
     log "  VKD3D-Proton 2.6 limited-500K (experimental mixed D3D12 profile) → vkd3d/limited-500k/x64 (sha256=$vkd3d64_d3d12_sha)"
 
     # fonts

@@ -300,6 +300,9 @@ struct WinePopup {
     .focusable(false)
 
     // -- 鼠标事件 --
+    .onHover((hovered: boolean): void => {
+      if (!hovered) testNapi.clearGuestCursorPosition(this.popupId);
+    })
     .onMouse((event: MouseEvent) => {
       if (this.popupId <= 0) return;
       // 触摸手势进行中: 手指触摸的合成 mouse 事件由 onTouch 状态机负责

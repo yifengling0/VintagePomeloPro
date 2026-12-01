@@ -252,9 +252,12 @@ wl_resource* ToplevelManager::FindToplevelResource(uint32_t id) {
     return it != toplevelResources_.end() ? it->second : nullptr;
 }
 
-void ToplevelManager::MapToplevelSurface(uint32_t id, wl_resource* surf) {
+bool ToplevelManager::MapToplevelSurface(uint32_t id, wl_resource* surf) {
     std::lock_guard<std::mutex> lk(toplevelSurfaceMutex_);
-    toplevelSurfaceMap_[id] = surf;
+    auto& mapped = toplevelSurfaceMap_[id];
+    if (mapped == surf) return false;
+    mapped = surf;
+    return true;
 }
 
 void ToplevelManager::UnmapToplevelSurface(uint32_t id) {

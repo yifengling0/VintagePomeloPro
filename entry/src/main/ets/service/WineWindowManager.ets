@@ -23,7 +23,9 @@ import { DeviceCapabilityPolicy } from '../common/DeviceCapabilityPolicy';
 const DOMAIN = 0x0000;
 const TAG = 'WineWM';
 const DESKTOP_SESSION_ID = 'desktop';
+const CURSOR_HIDE_SETTLE_MS = 40;
 export type SessionAssociationCallback = (sessionId: string, clientPid: number, toplevelId: number) => void;
+export type HostCursorMode = 'auto' | 'show' | 'hide';
 
 class RequestedHostGeometry {
   x: number = 0;
@@ -78,9 +80,13 @@ export class WineWindowManager {
   // Relative capture and explicit hiding have independent lifetimes.
   private pointerLockToplevel: number = 0;
   private cursorHiddenToplevel: number = 0;
+  private cursorDrawnToplevel: number = 0;
+  private cursorHideTimer: number = -1;
   private inactivePointerWindows: Set<number> = new Set();
   private effectiveHidden: boolean = false;
   private gamePointerPanelOpen: boolean = false;
+  private hostCursorMode: HostCursorMode = 'auto';
+  private hostCursorMenuOpen: boolean = false;
   private entryPointerHostForeground: boolean = true;
   private desktopRootId: number = 0;
   private desktopEmbeddedHost: boolean | null = null;
@@ -282,8 +288,8 @@ export class WineWindowManager {
     if (this.mainWindow) {
       testNapi.registerHostWindow(this.mainWindow.getWindowProperties().id);
     }
-    testNapi.setPointerLockCallback((active: boolean, fromToplevel: number, relative: boolean) =>
-      this.onPointerCursor(active, fromToplevel, relative));
+    testNapi.setPointerLockCallback((active: boolean, fromToplevel: number, relative: boolean, drawn: boolean) =>
+      this.onPointerCursor(active, fromToplevel, relative, drawn));
 
     // Returning to the launcher is an explicit foreground choice. Existing
     // desktop windows are restored through the task activator, never by init.
@@ -337,7 +343,10 @@ export class WineWindowManager {
       const width = hasDesktopGeometry ? this.outputHostWidth : current.width;
       const height = hasDesktopGeometry ? this.outputHostHeight : current.height;
       const geometry = resolveOutputScale(outputScale, width, height, current.densityPixels);
-      dpi = resolveWineDpi(current.xDPI, current.yDPI, current.densityPixels, geometry.width, geometry.height);
+      const settings = AppSettingsStore.getInstance();
+      const floating = this.isDesktopMode && settings.getGlobalSettings().desktopWindowMode === DesktopWindowMode.FLOATING;
+      const compactDesktop = !settings.usesManagedWineWindows() && !floating;
+      dpi = resolveWineDpi(current.densityPixels, geometry, compactDesktop);
     } catch (error) {
       hilog.warn(DOMAIN, TAG, '[MW] display DPI query failed: %{public}s', JSON.stringify(error));
     }
@@ -1807,7 +1816,7 @@ export class WineWindowManager {
   }
 
   // InputKit visibility is process-wide. Restrict it to active game hosts.
-  private canHideCursor(fromToplevel: number): boolean {
+  private canHideCursor(fromToplevel: number, drawn: boolean = false): boolean {
     if (fromToplevel <= 0 || this.destroyed.has(fromToplevel)) return false;
     if (!this.desktopOwns(fromToplevel)) {
       return this.foregroundAbilities.has(fromToplevel) && !this.inactivePointerWindows.has(fromToplevel);
@@ -1817,20 +1826,52 @@ export class WineWindowManager {
     } else if (this.desktopLauncherVisible || !this.entryPointerHostForeground) {
       return false;
     }
-    return fromToplevel !== this.desktopRootId;
+    return drawn || fromToplevel !== this.desktopRootId;
   }
 
-  private onPointerCursor(active: boolean, fromToplevel: number, relative: boolean): void {
-    if (relative) {
+  private onPointerCursor(active: boolean, fromToplevel: number, relative: boolean, drawn: boolean): void {
+    if (drawn) {
+      if (active || this.cursorDrawnToplevel === fromToplevel) this.cursorDrawnToplevel = active ? fromToplevel : 0;
+    } else if (relative) {
       this.pointerLockToplevel = active ? fromToplevel : 0;
-    } else if (active || this.cursorHiddenToplevel === fromToplevel) {
-      this.cursorHiddenToplevel = active ? fromToplevel : 0;
+    } else if (active && this.cursorHiddenToplevel !== fromToplevel) {
+      this.clearExplicitCursorHide();
+      this.cursorHiddenToplevel = fromToplevel;
+      // Some absolute-pointer clients replace a null cursor within one frame.
+      // Wait for a lasting hide before changing the process-wide host cursor.
+      this.cursorHideTimer = setTimeout((): void => {
+        this.cursorHideTimer = -1;
+        this.applyPointerVisibility();
+      }, CURSOR_HIDE_SETTLE_MS);
+    } else if (!active && this.cursorHiddenToplevel === fromToplevel) {
+      this.clearExplicitCursorHide();
     }
     this.applyPointerVisibility();
   }
 
+  private clearExplicitCursorHide(): void {
+    this.cursorHiddenToplevel = 0;
+    if (this.cursorHideTimer !== -1) {
+      clearTimeout(this.cursorHideTimer);
+      this.cursorHideTimer = -1;
+    }
+  }
+
   setGamePointerPanelOpen(open: boolean): void {
     this.gamePointerPanelOpen = open;
+    this.applyPointerVisibility();
+  }
+
+  setHostCursorMode(mode: HostCursorMode): void {
+    this.hostCursorMode = mode;
+    AppStorage.setOrCreate('vpp.hostCursorMode', mode);
+    testNapi.setHostCursorForcedVisible(mode === 'show' || this.hostCursorMenuOpen);
+    this.applyPointerVisibility();
+  }
+
+  setHostCursorMenuOpen(open: boolean): void {
+    this.hostCursorMenuOpen = open;
+    testNapi.setHostCursorForcedVisible(this.hostCursorMode === 'show' || open);
     this.applyPointerVisibility();
   }
 
@@ -1842,13 +1883,21 @@ export class WineWindowManager {
   private clearPointerLockFor(id: number): void {
     this.inactivePointerWindows.delete(id);
     if (this.pointerLockToplevel === id) this.pointerLockToplevel = 0;
-    if (this.cursorHiddenToplevel === id) this.cursorHiddenToplevel = 0;
+    if (this.cursorDrawnToplevel === id) this.cursorDrawnToplevel = 0;
+    if (this.cursorHiddenToplevel === id) this.clearExplicitCursorHide();
     this.applyPointerVisibility();
   }
 
   private applyPointerVisibility(): void {
-    const shouldHide = !this.gamePointerPanelOpen &&
-      (this.canHideCursor(this.pointerLockToplevel) || this.canHideCursor(this.cursorHiddenToplevel));
+    const explicitlyHidden = this.cursorHideTimer === -1 && this.canHideCursor(this.cursorHiddenToplevel);
+    let activeHost = this.canHideCursor(this.desktopRootId, true);
+    this.foregroundAbilities.forEach((id: number): void => {
+      activeHost = activeHost || this.canHideCursor(id, true);
+    });
+    const automaticHide = this.canHideCursor(this.pointerLockToplevel) || explicitlyHidden ||
+      this.canHideCursor(this.cursorDrawnToplevel, true);
+    const shouldHide = !this.gamePointerPanelOpen && !this.hostCursorMenuOpen &&
+      (this.hostCursorMode === 'hide' ? activeHost : this.hostCursorMode === 'auto' && automaticHide);
     if (shouldHide === this.effectiveHidden) return;
     try {
       pointer.setPointerVisibleSync(!shouldHide);

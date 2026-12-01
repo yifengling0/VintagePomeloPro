@@ -260,6 +260,8 @@ void InputManager::SendPointerEvent(uint32_t tl, int action, double px, double p
     wl_resource* targetSurf = nullptr;
     FitRect inputFit, displayFit;
     int relativeContentWidth = 0;
+    const bool desktopPointer = !sourceLocal && policy_->CompositorRoutesInput() &&
+        !resolver_->IsToplevelIsolated(tl);
     if (sourceLocal) {
         targetSurf = tmgr_->GetSurfaceForToplevel(tl);
         if (!targetSurf) return;
@@ -385,6 +387,14 @@ void InputManager::SendPointerEvent(uint32_t tl, int action, double px, double p
         // PC 模式: wx/wy 即窗口局部坐标, 无需额外变换
     }
 
+    if (action == ACT_MOVE && fromMouse && (rawDx != 0.0 || rawDy != 0.0))
+        PointerExtras::GetInstance()->NotePhysicalPointerMotion(tl);
+
+    if (action == ACT_MOVE || action == ACT_PRESS) {
+        seat->SetCursorPosition(tl, desktopPointer ? *desktopRootToplevelId_ : tl,
+                                static_cast<int>(wl_fixed_to_double(desktopPointer ? globalX : wx)),
+                                static_cast<int>(wl_fixed_to_double(desktopPointer ? globalY : wy)));
+    }
     // 相对指针增量: 按当前 surface 所属 client 判定 (多窗口勿套旧窗相对模式)。
     // 优先 rawDelta — 光标被 ClampToContent 钳在边缘后绝对差分恒 0。
     wl_resource* relativeSurface = targetSurf ? targetSurf : tmgr_->GetSurfaceForToplevel(tl);

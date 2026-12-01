@@ -562,6 +562,9 @@ export struct DesktopLayer {
       // (手势状态机的"等 Up 再补发"只服务于手指, 作用于鼠标会把静止点击
       // 压成 0ms 脉冲)。右键不合成 touch 事件, 没有本处理器则完全丢失
       // (触屏长按合成右键不受影响)。
+      .onHover((hovered: boolean): void => {
+        if (!hovered) testNapi.clearGuestCursorPosition(WineWindowManager.getInstance().getDesktopRootId());
+      })
       .onMouse((ev: MouseEvent) => {
         // 悬浮窗态: 输入旁路 (物理鼠标同样不转发给 Wine)
         if (this.floating) return;

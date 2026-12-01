@@ -50,8 +50,10 @@ std::vector<wl_resource*> Seat::GetAllPointerResources() { return pointers; }
 wl_resource* Seat::GetKeyboardResource() { return keyboards.empty()?nullptr:keyboards.front(); }
 void Seat::SetCursorFocus(uint32_t, wl_resource*, uint32_t) {}
 void Seat::ClearCursorFocus(wl_resource*) {}
+void Seat::SetCursorPosition(uint32_t, uint32_t, int, int) {}
 void WineClipboardFocus(wl_resource*) {}
 PointerExtras* PointerExtras::GetInstance() { static PointerExtras extras; return &extras; }
+void PointerExtras::NotePhysicalPointerMotion(uint32_t) {}
 bool PointerExtras::HasRelativePointer() const { return false; }
 #ifdef RELATIVE_POINTER_WITH_SURFACE
 bool PointerExtras::HasRelativePointerForSurface(wl_resource*) const { return false; }
@@ -580,6 +582,14 @@ int main(int argc, char** argv) {
         auto a=std::find_if(scene.layers.begin(),scene.layers.end(),[](const auto& l){return l.directSurfaceKey==Key(25);});
         auto b=std::find_if(scene.layers.begin(),scene.layers.end(),[](const auto& l){return l.directSurfaceKey==Key(26);});
         assert(a<b&&b->x==20&&b->y==30);
+        second.directWidth=152; second.directHeight=114;
+        scene=snapshot();
+        b=std::find_if(scene.layers.begin(),scene.layers.end(),[](const auto& l){return l.directSurfaceKey==Key(26);});
+        assert(b!=scene.layers.end()&&b->w==152&&b->h==114&&b->sourceW==80&&b->sourceH==60);
+        second.directViewport.destinationW=120; second.directViewport.destinationH=90;
+        scene=snapshot();
+        b=std::find_if(scene.layers.begin(),scene.layers.end(),[](const auto& l){return l.directSurfaceKey==Key(26);});
+        assert(b!=scene.layers.end()&&b->w==120&&b->h==90);
         {auto lock=f.tm.Lock();assert(f.comp.ReorderSubsurfaceLayerAbove(&f.child,&secondRes));}
         scene=snapshot();a=std::find_if(scene.layers.begin(),scene.layers.end(),[](const auto& l){return l.directSurfaceKey==Key(25);});
         b=std::find_if(scene.layers.begin(),scene.layers.end(),[](const auto& l){return l.directSurfaceKey==Key(26);});assert(b<a);
@@ -770,6 +780,26 @@ int main(int argc, char** argv) {
         manager->SendPointerEvent(4,3,78,37,0);assert(transformToplevel==1);DrainInput();
         manager->Shutdown();
         f.comp.SetToplevelIsolated(5,false);assert(!f.input.IsToplevelIsolated(5));
+    }
+    if (mode == 22) {
+        // Managed windows fit their rendered frame and map input in the same
+        // parent space, even when Wine publishes a larger DPI destination.
+        f.policy.desktop = false;
+        {
+            auto lock = f.tm.Lock();
+            f.tm.FindToplevelLocked(5)->SetContentSize(641, 480);
+        }
+        f.childData.vpDstW = 1213;
+        f.childData.vpDstH = 910;
+        ZeroCopyLayerInfo info;
+        f.consume(Key(25), 640, 480);
+        assert(f.comp.GetZeroCopyLayerInfo(Key(25), 5, 640, 480, info));
+        assert(info.x == 0 && info.y == 0 && info.width == 641 && info.height == 480);
+        assert(info.pointerWidth == 1213 && info.pointerHeight == 910);
+        f.childData.subsurfaceX = 10;
+        assert(f.comp.GetZeroCopyLayerInfo(Key(25), 5, 640, 480, info));
+        assert(info.x == 10 && info.width == 1213 && info.height == 910);
+        assert(info.pointerWidth == 0 && info.pointerHeight == 0);
     }
     std::puts("full production scene/input contract passed");
 }

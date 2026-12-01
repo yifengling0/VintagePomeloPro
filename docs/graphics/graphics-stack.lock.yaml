@@ -437,6 +437,18 @@
       {
         "path": "patches/wine/0098-wine-desktop-display-dpi.patch",
         "sha256": "b67e40528270a1de22feecc2499b3df9a99bab289b1e71a5f32f7621a8984153"
+      },
+      {
+        "path": "patches/wine/0099-mshtml-load-gecko-from-private-data.patch",
+        "sha256": "e666fdca19574d4df1280dd9f77025d363e20b0c9d34592a9389db86cb06b1f2"
+      },
+      {
+        "path": "patches/wine/0100-win32u-map-simulated-fullscreen-cursor-clip.patch",
+        "sha256": "39b41aebe9e04641b736912e3944ccbb03afb9d634c5119d6c3b58dcbd353304"
+      },
+      {
+        "path": "patches/wine/0101-wayland-keep-physical-pointer-enter-coordinates.patch",
+        "sha256": "8e11044a46abbafa5abae79f1e60e3bae6244702975cbeaae3625f51f8b42289"
       }
     ],
     "virglrenderer": [

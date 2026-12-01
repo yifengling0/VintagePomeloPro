@@ -1,0 +1,90 @@
+Subject: [PATCH] win32u: map the fullscreen cursor clip through the legacy client DPI
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2706,6 +2706,26 @@
+            rect->top <= info->rcMonitor.top && rect->bottom >= info->rcMonitor.bottom;
+ }
+ 
++#ifdef __OHOS__
++static RECT map_simulated_fullscreen_clip( HWND hwnd, RECT raw_rect )
++{
++    RECT mode_rect;
++    DWORD owner;
++    struct window_rects rects;
++
++    /* Full-mode rectangles from the emulated modeset must cover the same
++     * client as the presented image, even for a DPI-unaware application. */
++    if (hwnd && get_simulated_display_rect( &mode_rect ) &&
++        EqualRect( &raw_rect, &mode_rect ) &&
++        get_window_thread( hwnd, &owner ) && owner == GetCurrentProcessId() &&
++        get_dpi_for_window( hwnd ) == USER_DEFAULT_SCREEN_DPI &&
++        get_window_rects( hwnd, COORDS_SCREEN, &rects, USER_DEFAULT_SCREEN_DPI ) &&
++        EqualRect( &rects.client, &mode_rect ))
++        return map_rect_virt_to_raw( mode_rect, USER_DEFAULT_SCREEN_DPI );
++    return raw_rect;
++}
++#endif
++
+ /***********************************************************************
+  *      clip_fullscreen_window
+  *
+@@ -2748,6 +2768,9 @@
+         if (is_virtual_desktop()) return FALSE;
+     }
+ 
++#ifdef __OHOS__
++    monitor_rect = map_simulated_fullscreen_clip( hwnd, monitor_rect );
++#endif
+     TRACE( "win %p clipping fullscreen\n", hwnd );
+ 
+     SERVER_START_REQ( set_cursor )
+@@ -2906,6 +2929,9 @@
+         }
+ 
+         new_rect = map_rect_virt_to_raw( *rect, dpi );
++#ifdef __OHOS__
++        new_rect = map_simulated_fullscreen_clip( foreground, new_rect );
++#endif
+         rect = &new_rect;
+     }
+ 
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -3311,6 +3311,21 @@
+ 
+     return rect;
+ }
++
++#ifdef __OHOS__
++BOOL get_simulated_display_rect( RECT *rect )
++{
++    DEVMODEW mode;
++    BOOL ret;
++
++    if (!lock_display_devices( FALSE )) return FALSE;
++    if ((ret = get_resolution_override( &mode )))
++        SetRect( rect, mode.dmPosition.x, mode.dmPosition.y,
++                 mode.dmPosition.x + mode.dmPelsWidth, mode.dmPosition.y + mode.dmPelsHeight );
++    unlock_display_devices();
++    return ret;
++}
++#endif
+ 
+ /* map a monitor rect from MDT_RAW_DPI to MDT_DEFAULT coordinates */
+ RECT map_rect_raw_to_virt( RECT rect, UINT dpi_to )
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -189,6 +189,9 @@
+ extern struct window_rects map_dpi_window_rects( struct window_rects rects, UINT dpi_from, UINT dpi_to );
+ extern RECT map_rect_raw_to_virt( RECT rect, UINT dpi_to );
+ extern RECT map_rect_virt_to_raw( RECT rect, UINT dpi_from );
++#ifdef __OHOS__
++extern BOOL get_simulated_display_rect( RECT *rect );
++#endif
+ extern struct window_rects map_window_rects_virt_to_raw( struct window_rects rects, UINT dpi_from );
+ extern POINT point_phys_to_win_dpi( HWND hwnd, POINT pt );
+ extern POINT point_thread_to_win_dpi( HWND hwnd, POINT pt );

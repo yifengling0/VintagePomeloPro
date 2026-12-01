@@ -247,9 +247,8 @@ WINE_GECKO_INPUTS := $(SCRIPTS)/wine_gecko.py $(SCRIPTS)/wine_gecko.lock.json
 HOST_VULKAN_SOURCE := $(ROOT)/smoke/venus_heaven_material_replay.c
 
 # ============================================================
-# smoke 载荷 — automation/smoke.py build 产出, assemble 打进
-# wine-data.zip 的 smoke/ 树 (设备端 SmokeHook.seed 的离线源;
-# host 推送源 files/smoke-payload 优先级更高, 供开发环境热更新)
+# automation/smoke.py builds the diagnostic payload and the three executables
+# that assemble.sh stages for the release catalog.
 # ============================================================
 SMOKE_PAYLOAD_MANIFEST := $(BUILD_DIR)/smoke-payload/manifest.json
 # from_wine 用例的程序清单: exe 由 wine 构建内部产出 (build_wine.sh 不受
@@ -270,7 +269,7 @@ WINE_SMOKE_EXES := $(foreach p,$(WINE_SMOKE_PROGRAMS), \
 	$(WINE_BUILD_ROOT)/wine-ohos-$(WINE_ARCH)/programs/$(p)/i386-windows/$(p).exe)
 # 源码型用例跟踪 smoke/ 全树; 产物型用例 (from_wine/from_vkd3d) 跟踪
 # 代表产物与 stamp, 重编后触发载荷重建, 防止 assemble 拷到陈旧 exe
-SMOKE_PAYLOAD_INPUTS := $(ROOT)/automation/smoke.py \
+SMOKE_PAYLOAD_INPUTS := $(ROOT)/Makefile $(ROOT)/automation/smoke.py \
 	$(shell find $(ROOT)/smoke -maxdepth 3 -type f 2>/dev/null) \
 	$(WINE_SMOKE_EXES) \
 	$(VKD3D_PROTON_STAMP)
@@ -282,7 +281,7 @@ $(SMOKE_PAYLOAD_MANIFEST): $(SMOKE_PAYLOAD_INPUTS)
 	@echo "=== smoke payload ==="
 	@# win32-driver: 窗口标题匹配自动点击驱动 (无人值守过启动对话框), 无套件
 	@# 引用但要在设备上随时可用 —— 与 v1 的"全量编译进载荷"行为一致
-	python3 $(ROOT)/automation/smoke.py build --case win32-driver
+	python3 $(ROOT)/automation/smoke.py build --case win32-driver,d3d9-cube-amd64
 	test -f $@
 
 # Guest runtime build scripts can also be invoked directly while iterating on

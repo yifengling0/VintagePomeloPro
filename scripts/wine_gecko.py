@@ -12,6 +12,8 @@ import tarfile
 import urllib.request
 
 LOCK_PATH = Path(__file__).with_name('wine_gecko.lock.json')
+GECKO_DOS_ALIAS = 'vpp-wine-gecko'
+GECKO_DOS_DIRECTORY = 'C:\\' + GECKO_DOS_ALIAS
 
 
 def load_lock():
@@ -111,6 +113,8 @@ def validate_payload(names, read, manifest, lock=None):
         data = read('bin/' + slot + '/mshtml.dll')
         if directory_name(lock, arch).encode('utf-16le') not in data:
             raise ValueError('Wine mshtml does not load pinned Gecko: ' + arch)
+        if GECKO_DOS_DIRECTORY.encode('utf-16le') not in data:
+            raise ValueError('Wine mshtml lacks the offline Gecko DOS path: ' + arch)
 
 
 def download(directory, item, lock):

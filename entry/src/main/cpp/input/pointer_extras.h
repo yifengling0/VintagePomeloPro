@@ -62,6 +62,10 @@ public:
     // LockCursor 仅支持获焦窗口 (失焦系统自动解锁), 故逐个尝试已注册窗口。
     static void RegisterHostWindow(int32_t windowId);
     void SetPointerLockCallback(std::function<void(bool, uint32_t)> cb);
+    // Wayland thread: reconcile after focus, surface mapping or protocol changes.
+    void RefreshHostCursorLock();
+    void NotePhysicalPointerMotion(uint32_t toplevelId);
+    void SetHostCursorForcedVisible(bool visible);
     // 锁定窗口所属 toplevel 被宿主销毁时立即释放 host 锁定并通知 ets,
     // 不等 relative_pointer 销毁。游戏卡死时 wine 不响应 sendToplevelClose,
     // 相对对象永不销毁、正常解锁回调不来。toplevelId 与当前锁定不匹配则空转。
@@ -126,8 +130,6 @@ private:
         wl_resource* res = nullptr;       // locked/confined 对象
         bool hasHint = false;             // locked 的 cursor_position_hint
         double hintX = 0, hintY = 0;
-        uint32_t toplevelId = 0;          // surface 所属 toplevel (相对模式门禁:
-                                          // 是否桌面 root 自身, 见 relmgr)
     };
 
     struct RelativePointer {
@@ -141,7 +143,6 @@ private:
     std::vector<Constraint> constraints_;
     // 同一 client 可短暂存在多个对象；只向当前输入 surface 的 client 广播。
     std::vector<RelativePointer> relativePointers_;
-    wl_client* cursorLockClient_ = nullptr;   // current relative owner, independent of other clients
 
     // 约束资源析构共通处理: 摘掉条目, 如有 hint 则把逻辑指针移到 hint
     static void OnConstraintResourceDestroyed(wl_resource* r);
@@ -153,10 +154,13 @@ private:
     // Host 光标锁定实施 (见上方 public 注释); 失败只记日志不阻断 — A 方案
     // (rawDelta 相对位移) 不依赖锁定, 老系统 (API<22) 上相对模式仍工作
     void ApplyHostCursorLock(bool lock, uint32_t toplevelId);
+    void StartCursorLockWorkerLocked();
+    bool hostCursorForcedVisible_ = false;
     std::vector<int32_t> hostWindowIds_;       // mutex_ 保护; 各 Ability 主窗口
     int32_t lockedWindowId_ = 0;               // 实际锁定成功的窗口 (0=未锁)
     bool etsLockNotified_ = false;             // requested relative state; actual IPC lock tracked separately
     uint32_t lockedToplevelId_ = 0;            // ReleaseLockForToplevel 按它匹配
+    uint32_t physicalPointerToplevelId_ = 0;   // last toplevel to receive a hardware delta
     uint64_t cursorLockGeneration_ = 0;       // latest desired state; mutex_ protected
     bool cursorLockWorkerRunning_ = false;   // exactly one worker owns window-service IPC
     bool cursorLockIsShell_ = true;          // identity captured on the Wayland thread

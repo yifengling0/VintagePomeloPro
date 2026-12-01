@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include <vector>
+#include "cursor_image.h"
 
 // Seat: wl_seat 协议实现
 //
@@ -39,6 +40,15 @@ public:
     void SetCursorVisibilityCallback(CursorVisibilityCallback callback);
     void SetCursorFocus(uint32_t toplevel, wl_resource* surface, uint32_t serial);
     void ClearCursorFocus(wl_resource* surface = nullptr);
+    wl_resource* CursorFocusSurface() const { return cursorFocusSurface_; }
+    void CommitCursorImage(wl_resource* surface, CursorImage image);
+    void ForgetCursorSurface(wl_resource* surface);
+    void SetCursorPosition(uint32_t owner, uint32_t output, int x, int y);
+    void ClearCursorPosition(uint32_t output);
+    void SetCursorOverlayEnabled(bool enabled);
+    CursorOverlay GetCursorOverlay(uint32_t output);
+    void ReportCursorPresented(uint32_t output, const CursorOverlay& cursor);
+    void SetCursorPresentationCallback(CursorVisibilityCallback callback);
 
     // -- wl_seat bind 回调 --
     static void seat_bind(wl_client* client, void* data, uint32_t version, uint32_t id);
@@ -65,10 +75,18 @@ private:
     // Used on the Wayland dispatch thread, or after the server has stopped.
     wl_resource* cursorFocusSurface_ = nullptr;
     wl_resource* cursorHiddenBy_ = nullptr;
+    wl_resource* cursorImageSurface_ = nullptr;
+    wl_resource* cursorImagePointer_ = nullptr;
     uint32_t cursorFocusToplevel_ = 0;
     uint32_t cursorEnterSerial_ = 0;
     std::atomic<CursorVisibilityCallback> cursorVisibilityCallback_{nullptr};
     void UpdateCursorVisibility(wl_resource* hiddenBy);
+    void SetCursorImage(wl_resource* pointer, wl_resource* surface, int x, int y);
+    std::mutex cursorMutex_;
+    CursorOverlay cursor_;
+    uint32_t cursorPositionOwner_ = 0, cursorOutput_ = 0, cursorPresentedOwner_ = 0;
+    bool cursorOverlayEnabled_ = true;
+    std::atomic<CursorVisibilityCallback> cursorPresentationCallback_{nullptr};
 
     // pointer 资源池 (vector, mutex 保护)
     std::mutex ptrResMutex_;

@@ -18,7 +18,7 @@ from wined3d_runtime_contract import validate_runtime as validate_wined3d_runtim
 from package_texture_compat_runtime import validate as validate_texture_runtime
 from runtime_core_contract import packaged_gstreamer_files, validate_core
 from stamp_wine_builtin_identity import validate_archive as validate_builtin_identity
-from wine_gecko import validate_payload as validate_gecko_payload
+from wine_gecko import GECKO_DOS_ALIAS, validate_payload as validate_gecko_payload
 
 
 from gstreamer_inventory import (VERSION as GSTREAMER_VERSION, PLUGINS,
@@ -635,6 +635,27 @@ def find_runtime_manifest_name(hap: Archive) -> str:
     return candidates[0]
 
 
+def validate_builtin_test_payload(hap: Archive, payload: Archive) -> None:
+    from fex_simd_runtime import pe_kind
+
+    catalog = json.loads(hap.read('resources/rawfile/builtin_apps/catalog.json'))
+    tests = {app['id']: app['launchParams'] for app in catalog['apps']
+             if app['id'] in ('builtin-graphics-smoke', 'builtin-dxvk-cube', 'builtin-audio-smoke',
+                             'builtin-vkd3d-triangle', 'builtin-vkd3d-gears')}
+    required = ('builtin-graphics-smoke', 'builtin-dxvk-cube', 'builtin-audio-smoke')
+    require_members(tests, required, 'built-in test cards')
+    root = '/data/storage/el2/base/files/wine/'
+    for app_id, launch in tests.items():
+        executable = launch['executable']
+        directory = root + ('builtin-tests/' if app_id in required else 'vkd3d/demos/')
+        if not executable.startswith(directory) or '/' in executable.removeprefix(directory):
+            raise ValidationError(f'{app_id}: invalid built-in test executable {executable}')
+        require_equal(launch.get('workingDirectory'), directory.rstrip('/'), f'{app_id} working directory')
+        data = payload.read(executable.removeprefix(root))
+        if pe_kind(data) != 'x64':
+            raise ValidationError(f'{app_id}: wrong PE architecture for {executable}')
+
+
 def validate_hap(path: Path | BinaryIO, source_manifest=None, *, label: str | None = None) -> RuntimeInfo:
     hap = Archive(path)
     label = label or str(path)
@@ -668,8 +689,11 @@ def validate_hap(path: Path | BinaryIO, source_manifest=None, *, label: str | No
                 require_equal(runtime_manifest.get('validationPolicy'), 'source-build-candidate',
                               'candidate validation policy')
             info = validate_runtime_payload(payload, candidate)
+            validate_builtin_test_payload(hap, payload)
             if info.wine_arch == 'aarch64':
                 validate_desktop_dpi(hap.zip, label)
+                if GECKO_DOS_ALIAS.encode('utf-16le') not in hap.read('libs/arm64-v8a/ntdll.so'):
+                    raise ValidationError('Wine ntdll lacks the offline Gecko DOS path mapping')
                 require_equal(runtime_manifest.get('wineD3DGraphics'),
                               json.loads(payload.read('wined3d-graphics.json')),
                               'HAP WineD3D graphics contract')

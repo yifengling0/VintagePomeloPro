@@ -1,0 +1,60 @@
+diff --git a/dlls/mshtml/nsembed.c b/dlls/mshtml/nsembed.c
+--- a/dlls/mshtml/nsembed.c
++++ b/dlls/mshtml/nsembed.c
+@@ -739,8 +739,14 @@
+     const WCHAR *data_dir;
+     WCHAR *path = NULL, *ret;
+ 
+-    if((data_dir = _wgetenv(L"WINEDATADIR")))
+-        path = strdupWW(data_dir, L"\\gecko\\" GECKO_DIR_NAME);
++    if((data_dir = _wgetenv(L"WINEDATADIR"))) {
++        /* Gecko expects its modules on a DOS path. Wine maps this directory
++         * to the bundled Gecko files on hosts without a DOS drive for WINEDATADIR. */
++        if(!wcsncmp(data_dir, L"\\??\\unix\\", 9))
++            path = strdupWW(L"C:\\vpp-wine-gecko", L"\\" GECKO_DIR_NAME);
++        else
++            path = strdupWW(data_dir, L"\\gecko\\" GECKO_DIR_NAME);
++    }
+     else if((data_dir = _wgetenv(L"WINEBUILDDIR")))
+         path = strdupWW(data_dir, L"\\..\\gecko\\" GECKO_DIR_NAME);
+     if(!path)
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -3971,6 +3971,36 @@
+     prefix_len++;  /* skip initial backslash */
+     if (name_len > prefix_len && name[prefix_len] == '\\') prefix_len++;  /* allow a second backslash */
+     nt_pos += prefix_len;
++
++#ifdef __OHOS__
++    /* Gecko needs a drive-qualified path even when the private Wine data directory
++     * is outside all mapped drives. Keep the alias on C: and use the shared archive. */
++    if (prefix_len <= name_len && prefix[0] == 'c' && prefix[1] == ':' && !prefix[2] && data_dir)
++    {
++        static const WCHAR alias[] = {'v','p','p','-','w','i','n','e','-','g','e','c','k','o',0};
++        const unsigned int alias_len = ARRAY_SIZE( alias ) - 1;
++        if (name_len - prefix_len >= alias_len &&
++            !wcsnicmp( name + prefix_len, alias, alias_len ) &&
++            (name_len - prefix_len == alias_len || name[prefix_len + alias_len] == '\\'))
++        {
++            int remaining = name_len - prefix_len - alias_len;
++            size_t root_len = strlen( data_dir ) + sizeof("/gecko") - 1;
++            if (root_len + 3 * remaining + 2 > unix_len)
++            {
++                char *larger;
++                unix_len = root_len + 3 * remaining + 2;
++                if (!(larger = realloc( unix_name, unix_len )))
++                {
++                    free( unix_name );
++                    return STATUS_NO_MEMORY;
++                }
++                unix_name = larger;
++            }
++            pos = snprintf( unix_name, unix_len, "%s/gecko", data_dir );
++            nt_pos += alias_len + (remaining != 0);
++        }
++    }
++#endif
+ 
+     status = lookup_unix_name( AT_FDCWD, attr, nt_name, nt_pos, &unix_name, unix_len,
+                                pos, disposition, open_reparse, is_unix, reparse_count );

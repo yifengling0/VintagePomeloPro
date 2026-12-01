@@ -35,7 +35,7 @@ class GeckoTest(unittest.TestCase):
             self.lock['archives'][arch] = {'sha256': arch, 'files': {
                 name: {'bytes': len(value), 'sha256': gecko.digest(value)} for name, value in data.items()}}
             self.payload.update({'share/wine/gecko/' + directory + '/' + name: value for name, value in data.items()})
-            self.payload['bin/' + slot + '/mshtml.dll'] = directory.encode('utf-16le')
+            self.payload['bin/' + slot + '/mshtml.dll'] = (directory + gecko.GECKO_DOS_DIRECTORY).encode('utf-16le')
         self.manifest = gecko.component_manifest(self.lock)
 
     def validate(self):
@@ -74,6 +74,11 @@ class GeckoTest(unittest.TestCase):
     def test_mshtml_architecture_version_pair_is_required(self):
         self.payload['bin/aarch64-windows/mshtml.dll'] = b'wrong version'
         with self.assertRaisesRegex(ValueError, 'mshtml'):
+            self.validate()
+
+    def test_rejects_mshtml_that_cannot_open_bundled_gecko_without_a_drive(self):
+        self.payload['bin/i386-windows/mshtml.dll'] = gecko.directory_name(self.lock, 'x86').encode('utf-16le')
+        with self.assertRaisesRegex(ValueError, 'offline Gecko DOS path'):
             self.validate()
 
     def test_unexpected_extra_payload_is_rejected(self):

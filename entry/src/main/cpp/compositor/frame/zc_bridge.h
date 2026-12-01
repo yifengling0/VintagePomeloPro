@@ -31,6 +31,8 @@ struct ZeroCopyLayerInfo {
     int y = 0;
     int width = 0;
     int height = 0;
+    int pointerWidth = 0;
+    int pointerHeight = 0;
     uint64_t shmCommitSerial = 0;
     uint64_t bindingGeneration = 0; // role-less producer lifetime token
     bool desktopCoordinates = false;

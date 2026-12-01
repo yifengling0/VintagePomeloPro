@@ -1826,9 +1826,17 @@ extern "C" void Main(NativeChildProcess_Args args)
 #endif
     apply_process_font_aa_default(argc, argv);
     const char* vulkanBackend = getenv("WINEHUA_VULKAN_BACKEND");
+    const bool directVulkan = vulkanBackend && strcmp(vulkanBackend, "direct") == 0;
+    const char* desktopMode = getenv("WINEHUA_DESKTOP_MODE");
+    if (directVulkan && desktopMode && strcmp(desktopMode, "1") == 0) {
+        // The desktop compositor scales Direct client images to the window.
+        // Wine's Vulkan fullscreen hack uses the system WSI minimum extent
+        // as the image extent, which may be 1x1 on a ConsumerSurface.
+        setenv("WINE_DISABLE_FULLSCREEN_HACK", "1", 0);
+    }
     const bool systemZink = winehua::UsesSystemZinkLoader(getenv("GALLIUM_DRIVER"),
         getenv("WINEHUA_ZINK_VULKAN_LIBRARY"));
-    if ((vulkanBackend && strcmp(vulkanBackend, "direct") == 0) || systemZink) {
+    if (directVulkan || systemZink) {
         // Both explicitly selected system loaders must discover the system
         // driver. Zink retains WineD3D and its own GL presentation path.
         unsetenv("VK_DRIVER_FILES");

@@ -478,6 +478,7 @@ void WaylandServer::output_bind(wl_client* client, void* data, uint32_t version,
 // -- surface 实现 --
 void WaylandServer::surface_destroy(wl_client*, wl_resource* r) {
     auto* sd = static_cast<SurfaceData*>(wl_resource_get_user_data(r));
+    Seat::GetInstance()->ForgetCursorSurface(r);
     OH_LOG_INFO(LOG_APP, "[MW-Life] surface_destroy surf=%{public}p hasToplevel=%{public}d toplevelId=%{public}u isSubsurface=%{public}d",
                 r, sd ? sd->hasToplevel : 0, sd ? sd->toplevelId : 0, sd ? sd->isSubsurface : 0);
     if (sd && sd->hasToplevel) {
@@ -694,7 +695,9 @@ void WaylandServer::UpdateToplevelFrameOnCommit(SurfaceData* sd, wl_resource* su
     outFirstCommit = false;
     if (!sd->hasToplevel) return;
     // Register surface mapping for input focus lookup
-    toplevelMgr_.MapToplevelSurface(sd->toplevelId, surfRes);
+    if (toplevelMgr_.MapToplevelSurface(sd->toplevelId, surfRes) &&
+        Seat::GetInstance()->CursorFocusSurface() == surfRes)
+        PointerExtras::GetInstance()->RefreshHostCursorLock();
     auto lk = toplevelMgr_.Lock();
     auto& st = toplevelMgr_.EnsureToplevelLocked(sd->toplevelId);  // 首次 commit 在此建档
     CopyToplevelContent(sd->vpDstW, sd->vpDstH, fi, st.FrameData());
@@ -1092,6 +1095,10 @@ void WaylandServer::surface_commit(wl_client*, wl_resource* surfRes) {
     const auto wt0 = frameTrace ? std::chrono::steady_clock::now()
                                 : std::chrono::steady_clock::time_point();
     // NULL buffer → surface 无内容 (unmap)
+    auto* seat = Seat::GetInstance();
+    const bool cursorCandidate = !sd->hasToplevel && !sd->isSubsurface;
+    if (cursorCandidate && sd->pendingBufferAttached && !sd->pendingBuffer)
+        seat->CommitCursorImage(surfRes, {});
     if (self->HandleNullBufferCommit(sd, surfRes)) {
         if (loopDiagnostics) winehua::NoteProducerCommit(false, sd->isSubsurface, true, 0,
             winehua::PerfNowUs()-diagnosticStartedUs, 0);
@@ -1101,6 +1108,25 @@ void WaylandServer::surface_commit(wl_client*, wl_resource* surfRes) {
     ShmCommitInfo fi;
     const bool shmCommit = self->BeginShmAccess(sd, fi);
     if (shmCommit) {
+        // Wine may commit the cursor before sending wl_pointer.set_cursor.
+        // Only retain small, unassigned SHM surfaces for this purpose.
+        if (cursorCandidate) {
+            CursorImage image;
+            if (fi.src && fi.bufW > 0 && fi.bufW <= 256 && fi.bufH > 0 && fi.bufH <= 256 &&
+                fi.stride >= fi.bufW * 4 && fi.shmFormat == WL_SHM_FORMAT_ARGB8888 &&
+                ComputeDirectViewport(sd->directViewport, fi.bufW, fi.bufH,
+                                      image.surfaceWidth, image.surfaceHeight, image.sampling) &&
+                image.surfaceWidth <= 256 && image.surfaceHeight <= 256) {
+                image.width = fi.bufW;
+                image.height = fi.bufH;
+                auto pixels = std::make_shared<std::vector<uint8_t>>(fi.bufW * fi.bufH * 4);
+                for (int row = 0; row < fi.bufH; ++row)
+                    std::memcpy(pixels->data() + row * fi.bufW * 4,
+                                fi.src + static_cast<size_t>(row) * fi.stride, fi.bufW * 4);
+                image.pixels = std::move(pixels);
+            }
+            seat->CommitCursorImage(surfRes, std::move(image));
+        }
         self->ComputeContentArea(sd, fi);
         const auto layout = GetShmDamageLayout(fi, sd->directViewport, sd->hasToplevel,
                                                sd->zeroAttachOffset);
@@ -1133,7 +1159,10 @@ void WaylandServer::surface_commit(wl_client*, wl_resource* surfRes) {
         self->CheckDesktopRootOnCommit(sd, isFirstCommit);
         self->UpdateSubsurfaceOnCommit(sd, surfRes, fi);
         wl_shm_buffer_end_access(fi.shm);
-    } else sd->lastShmDamageLayout = {};
+    } else {
+        if (cursorCandidate && sd->pendingBufferAttached) seat->CommitCursorImage(surfRes, {});
+        sd->lastShmDamageLayout = {};
+    }
 
     const size_t diagnosticCallbacks = loopDiagnostics ? sd->frameCallbacks.size() : 0;
     self->FinishCommit(sd, surfRes);

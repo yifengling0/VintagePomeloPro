@@ -17,30 +17,17 @@ export const DEFAULT_WINE_DPI: number = 192;
 const STANDARD_WINE_DPI: number = 96;
 const MAX_WINE_DPI: number = 480;
 
-function isPhysicalDpi(dpi: number): boolean {
-  return Number.isFinite(dpi) && dpi >= 50 && dpi <= 1000;
-}
+export function resolveWineDpi(density: number, geometry: OutputScaleGeometry, compactDesktop: boolean): number {
+  const hostDpi = Number.isFinite(density) && density > 0
+    ? density * STANDARD_WINE_DPI : DEFAULT_WINE_DPI;
+  const dpi = hostDpi / geometry.scale;
 
-export function resolveWineDpi(xDpi: number, yDpi: number, density: number,
-  desktopWidth: number, desktopHeight: number): number {
-  const validX = isPhysicalDpi(xDpi);
-  const validY = isPhysicalDpi(yDpi);
-  let dpi = DEFAULT_WINE_DPI;
-  if (validX && validY) {
-    dpi = (xDpi + yDpi) / 2;
-  } else if (validX || validY) {
-    dpi = validX ? xDpi : yDpi;
-  } else if (Number.isFinite(density) && density > 0) {
-    dpi = density * STANDARD_WINE_DPI;
-  }
-
-  // Reserve a dialog-sized logical desktop in either orientation. A small
-  // screen at its physical DPI would otherwise crop standard Windows dialogs.
+  // Preserve space for dialogs and browser chrome on mobile fullscreen surfaces.
   let limit = MAX_WINE_DPI;
-  if (desktopWidth > 0 && desktopHeight > 0) {
-    const longEdge = Math.max(desktopWidth, desktopHeight);
-    const shortEdge = Math.min(desktopWidth, desktopHeight);
-    limit = Math.min(limit, Math.floor(STANDARD_WINE_DPI * Math.min(longEdge / 1024, shortEdge / 640)));
+  if (compactDesktop) {
+    const longEdge = Math.max(geometry.width, geometry.height);
+    const shortEdge = Math.min(geometry.width, geometry.height);
+    limit = Math.min(limit, Math.floor(STANDARD_WINE_DPI * Math.min(longEdge / 1280, shortEdge / 800)));
   }
   return Math.max(STANDARD_WINE_DPI, Math.min(Math.round(dpi), limit));
 }

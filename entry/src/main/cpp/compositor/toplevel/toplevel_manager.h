@@ -348,7 +348,7 @@ public:
     size_t ToplevelResourceCount() const { return toplevelResources_.size(); }
 
     // toplevelId → wl_surface 映射 (input focus / 渲染)
-    void MapToplevelSurface(uint32_t id, wl_resource* surf);
+    bool MapToplevelSurface(uint32_t id, wl_resource* surf);
     void UnmapToplevelSurface(uint32_t id);
     wl_resource* GetSurfaceForToplevel(uint32_t id);
     // 反查 (warp 门控/锚点换算: wine 侧请求只带 wl_surface)。

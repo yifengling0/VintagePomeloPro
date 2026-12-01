@@ -1306,15 +1306,18 @@ struct Index {
   }
 
   private async doLaunch(app: AppDescriptor, switchMode: boolean, artwork?: DeckLaunchArtwork): Promise<void> {
-    const root = AppCatalogService.getInstance().getWineHomeDirectory();
+    const catalog = AppCatalogService.getInstance();
+    let root = catalog.getWineHomeDirectory();
     if (!root && (app.launchTarget.kind === LaunchKind.WINE_EXE ||
       app.launchTarget.kind === LaunchKind.WINE_SYSTEM ||
       app.launchTarget.kind === LaunchKind.WINE_DESKTOP)) {
-      promptAction.showToast({
-        message: '无法创建 Download/com.vintage.pomelopro/games，请点击 Windows 程序中的重新扫描重试'
-      });
-      this.refreshRunningState();
-      return;
+      const provisioned = await catalog.provisionGamesDirectory();
+      if (!provisioned.ready) {
+        promptAction.showToast({ message: '请先完成系统的下载目录确认，再启动程序' });
+        this.refreshRunningState();
+        return;
+      }
+      root = provisioned.root;
     }
     const feedback = DeckLaunchFeedbackService.getInstance();
     const ticket = feedback.begin({
@@ -1325,6 +1328,15 @@ struct Index {
       message: '正在准备游戏窗口…',
       classic: !this.gameBrowsing && this.settings.uiSkin !== UiSkin.DECK
     });
+    const engine = WineEngineService.getInstance();
+    const launchProgress = (state: EngineState, message: string): void => {
+      if (state === EngineState.PREPARING || state === EngineState.SWITCHING) {
+        feedback.update(ticket, message, '准备完成后会自动打开');
+      } else if (state === EngineState.READY) {
+        feedback.update(ticket, '正在打开程序…', '等待程序创建窗口');
+      }
+    };
+    engine.subscribe(launchProgress);
     let session: RuntimeSession | null = null;
     try {
       await new Promise<void>((resolve: () => void): void => {
@@ -1355,6 +1367,7 @@ struct Index {
     } catch (error) {
       promptAction.showToast({ message: (error as Error).message || '程序启动异常，请稍后重试' });
     } finally {
+      engine.unsubscribe(launchProgress);
       feedback.finish(ticket);
       this.refreshRunningState();
     }

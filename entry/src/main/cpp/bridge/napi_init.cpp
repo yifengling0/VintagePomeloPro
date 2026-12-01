@@ -1090,23 +1090,24 @@ static napi_value RegisterHostWindow(napi_env env, napi_callback_info info) {
 static std::mutex gPointerCursorMutex;
 static napi_threadsafe_function gPointerCursorTsfn = nullptr;
 
-static void PostPointerCursor(bool active, uint32_t toplevelId, bool relative) {
+static void PostPointerCursor(bool active, uint32_t toplevelId, bool relative, bool drawn = false) {
     std::lock_guard<std::mutex> lock(gPointerCursorMutex);
     if (!gPointerCursorTsfn) return;
-    const uintptr_t packed = (static_cast<uintptr_t>(toplevelId) << 2)
-        | (relative ? 2u : 0u) | (active ? 1u : 0u);
+    const uintptr_t packed = (static_cast<uintptr_t>(toplevelId) << 3)
+        | (drawn ? 4u : 0u) | (relative ? 2u : 0u) | (active ? 1u : 0u);
     napi_call_threadsafe_function(gPointerCursorTsfn, reinterpret_cast<void*>(packed), napi_tsfn_nonblocking);
 }
 
 static void CallJsPointerCursor(napi_env env, napi_value cb, void*, void* data) {
     if (!env || !cb) return;
     const uintptr_t packed = reinterpret_cast<uintptr_t>(data);
-    napi_value undef, args[3];
+    napi_value undef, args[4];
     napi_get_undefined(env, &undef);
     napi_get_boolean(env, (packed & 1u) != 0, &args[0]);
-    napi_create_uint32(env, static_cast<uint32_t>(packed >> 2), &args[1]);
+    napi_create_uint32(env, static_cast<uint32_t>(packed >> 3), &args[1]);
     napi_get_boolean(env, (packed & 2u) != 0, &args[2]);
-    napi_call_function(env, undef, cb, 3, args, nullptr);
+    napi_get_boolean(env, (packed & 4u) != 0, &args[3]);
+    napi_call_function(env, undef, cb, 4, args, nullptr);
 }
 
 static napi_value SetPointerLockCallback(napi_env env, napi_callback_info info) {
@@ -1135,6 +1136,9 @@ static napi_value SetPointerLockCallback(napi_env env, napi_callback_info info) 
     });
     Seat::GetInstance()->SetCursorVisibilityCallback([](bool hidden, uint32_t toplevelId) {
         PostPointerCursor(hidden, toplevelId, false);
+    });
+    Seat::GetInstance()->SetCursorPresentationCallback([](bool drawn, uint32_t toplevelId) {
+        PostPointerCursor(drawn, toplevelId, false, true);
     });
     return nullptr;
 }
@@ -1347,6 +1351,28 @@ static napi_value FindToplevelAt(napi_env env, napi_callback_info info) {
     napi_value result;
     napi_create_uint32(env, id, &result);
     return result;
+}
+
+static napi_value SetHostCursorForcedVisible(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    bool visible = false;
+    if (argc && napi_get_value_bool(env, args[0], &visible) == napi_ok) {
+        PointerExtras::GetInstance()->SetHostCursorForcedVisible(visible);
+        Seat::GetInstance()->SetCursorOverlayEnabled(!visible);
+    }
+    return nullptr;
+}
+
+static napi_value ClearGuestCursorPosition(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    uint32_t output = 0;
+    if (argc && napi_get_value_uint32(env, args[0], &output) == napi_ok && output)
+        Seat::GetInstance()->ClearCursorPosition(output);
+    return nullptr;
 }
 
 static napi_value SetToplevelVisible(napi_env env, napi_callback_info info) {
@@ -2072,6 +2098,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"getKeyboardFocusedToplevel", nullptr, GetKeyboardFocusedToplevel, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"unbindExternalToplevel", nullptr, UnbindExternalToplevel, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setToplevelVisible", nullptr, SetToplevelVisible, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"clearGuestCursorPosition", nullptr, ClearGuestCursorPosition, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setHostCursorForcedVisible", nullptr, SetHostCursorForcedVisible, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getProcessList",   nullptr, GetProcessList,   nullptr, nullptr, nullptr, napi_default, nullptr},
         {"killProcess",     nullptr, KillProcess,     nullptr, nullptr, nullptr, napi_default, nullptr},
         {"initGameController", nullptr, InitGameController, nullptr, nullptr, nullptr, napi_default, nullptr},

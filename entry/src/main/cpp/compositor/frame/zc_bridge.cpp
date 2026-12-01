@@ -367,6 +367,26 @@ bool ZcBridge::GetLayerInfo(uint64_t surfaceKey, uint32_t rendererToplevelId,
                                parent->committed.contentRect.y);
         info.x = subOffX;
         info.y = subOffY;
+        if (parentState && parentState->IsPresentationFullscreen() &&
+            DisplayPolicy::IsInlineClientSurface(sd->inputRegionEmpty, sd->vpSrcW) &&
+            subOffX == 0 && subOffY == 0) {
+            const int ownerW = parentState->Width();
+            const int ownerH = parentState->Height();
+            const int imageW = nativeSize ? nativeSize->ResolveWidth(sd->w) : fallbackWidth;
+            const int imageH = nativeSize ? nativeSize->ResolveHeight(sd->h) : fallbackHeight;
+            // A fullscreen drawable can publish its DPI-scaled destination
+            // after Wine switches the owning surface to the low display mode.
+            // If the image covers that surface, draw the entire image in the
+            // same bounds the renderer uses to map input into its owner.
+            if (ownerW > 0 && ownerH > 0 && imageW > 0 && imageH > 0 &&
+                std::abs(imageW - ownerW) <= 1 && std::abs(imageH - ownerH) <= 1 &&
+                info.width > ownerW && info.height > ownerH) {
+                info.pointerWidth = info.width;
+                info.pointerHeight = info.height;
+                info.width = ownerW;
+                info.height = ownerH;
+            }
+        }
         info.shmCommitSerial = sd->shmCommitSerial.load(std::memory_order_acquire);
         return info.width > 0 && info.height > 0
             ? true : reject("subsurface_zero_size");

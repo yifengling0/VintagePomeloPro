@@ -350,12 +350,7 @@ export class AppSessionService {
       }
     }
 
-    this.stopVenusExclusivePeers(app);
-    if (this.isVenusExclusiveSmoke(app.id)) {
-      await new Promise<void>((resolve: () => void): void => {
-        setTimeout((): void => { resolve(); }, 500);
-      });
-    }
+    await this.stopVenusExclusivePeers(app);
 
     // 每游戏兼容性预设优先于全局预设；'default' 表示跟随全局。
     const appSettings = AppSettingsStore.getInstance().getAppSettings(app.id);
@@ -1031,29 +1026,26 @@ export class AppSessionService {
 
   private isVenusExclusiveExecutable(path: string): boolean {
     const normalized = normalizeLaunchPath(path).toLowerCase();
-    return normalized.indexOf('smoke') >= 0 &&
-      (normalized.indexOf('winehua_d3d_switch_cube.exe') >= 0 ||
-        normalized.indexOf('gears.exe') >= 0 ||
-        normalized.indexOf('triangle.exe') >= 0);
+    return normalized.endsWith('/builtin-tests/winehua_d3d_switch_cube.exe') ||
+      normalized.endsWith('/vpp-builtin-tests/winehua_d3d_switch_cube.exe') ||
+      /\/(?:vkd3d\/demos|vpp-builtin-tests)\/(?:gears|triangle)\.exe$/.test(normalized) ||
+      /\/smoke\/(?:x64\/|x86\/)?(?:winehua_d3d_switch_cube|gears|triangle)\.exe$/.test(normalized);
   }
 
-  private stopVenusExclusivePeers(app: AppDescriptor): void {
+  private async stopVenusExclusivePeers(app: AppDescriptor): Promise<void> {
     if (!this.isVenusExclusiveSmoke(app.id)) return;
-    const selfPath = normalizeLaunchPath(app.launchTarget.executable);
-    const snapshot: RuntimeSession[] = [];
-    this.sessions.forEach((session: RuntimeSession) => snapshot.push(session));
-    snapshot.forEach((session: RuntimeSession) => {
-      if (session.appId === app.id || session.state === SessionState.STOPPED) return;
-      if (!this.isVenusExclusiveSmoke(session.appId)) return;
-      hilog.info(DOMAIN, '[SESS]',
-        'launch: stop Venus peer app=%{public}s before app=%{public}s',
-        session.appId, app.id);
-      this.stop(session);
+    const target = normalizeLaunchPath(app.launchTarget.executable).toLowerCase().split('/').pop();
+    const peerSessions = new Set<string>();
+    this.sessions.forEach((session: RuntimeSession): void => {
+      if (session.appId !== app.id && this.isVenusExclusiveSmoke(session.appId)) peerSessions.add(session.sessionId);
     });
-    this.getNativeProcesses().forEach((process: NativeProcessInfo): void => {
-      if (process.state !== 'running') return;
-      if (normalizeLaunchPath(process.path) === selfPath) return;
-      if (!this.isVenusExclusiveExecutable(process.path)) return;
+    const isPeer = (process: NativeProcessInfo): boolean =>
+      process.state === 'running' && (peerSessions.has(process.sessionId ?? '') ||
+        (this.isVenusExclusiveExecutable(process.path) &&
+          normalizeLaunchPath(process.path).toLowerCase().split('/').pop() !== target));
+    const peers = this.getNativeProcesses().filter(isPeer);
+    if (peers.length === 0) return;
+    for (const process of peers) {
       try {
         if (process.sessionId && process.sessionId.length > 0) {
           testNapi.stopWineSession(process.sessionId);
@@ -1061,7 +1053,12 @@ export class AppSessionService {
           testNapi.killProcess(process.pid);
         }
       } catch (_) {}
-    });
+    }
+    const deadline = Date.now() + 3000;
+    while (this.getNativeProcesses().some(isPeer)) {
+      if (Date.now() >= deadline) throw new Error('上一项图形测试仍在退出，请关闭它后重试');
+      await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 100); });
+    }
   }
 
   private getNativeProcesses(): NativeProcessInfo[] {

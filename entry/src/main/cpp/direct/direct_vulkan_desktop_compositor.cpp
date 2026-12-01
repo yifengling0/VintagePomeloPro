@@ -17,6 +17,7 @@
 #include "graphics/graphics_broker.h"
 #include "graphics/native_window_lease.h"
 #include "graphics/display_cadence.h"
+#include "input/seat.h"
 #include <native_buffer/native_buffer.h>
 #include <hilog/log.h>
 #include <algorithm>
@@ -34,6 +35,25 @@
 #define LOG_TAG "DirectVkDesktop"
 
 namespace winehua::direct {
+
+static CursorOverlay AppendCursorLayer(GpuDesktopScene& scene) {
+    const auto cursor = Seat::GetInstance()->GetCursorOverlay(scene.rootId);
+    if (!cursor) return {};
+    GpuDesktopLayer layer;
+    layer.key = UINT64_MAX - 1;
+    layer.serial = cursor.revision;
+    layer.x = cursor.x - cursor.hotspotX;
+    layer.y = cursor.y - cursor.hotspotY;
+    layer.w = cursor.image.surfaceWidth;
+    layer.h = cursor.image.surfaceHeight;
+    layer.sourceW = cursor.image.width;
+    layer.sourceH = cursor.image.height;
+    layer.sampling = cursor.image.sampling;
+    layer.opaque = false;
+    layer.pixels = cursor.image.pixels;
+    scene.layers.push_back(std::move(layer));
+    return cursor;
+}
 
 // Opt-in bounded phase totals, sharing the existing frameDiagnostics switch.
 // Disabled mode never samples a clock or emits diagnostics.
@@ -313,6 +333,7 @@ public:
             // commit. XComponent startup must not depend on a game/UI frame.
             next.width = g.OutputExtent().width; next.height = g.OutputExtent().height;
         }
+        const auto cursor = AppendCursorLayer(next);
         bool pending = !retired_.empty();
         timings_.Mark(DesktopPhaseTimings::Sources);
         for (const auto& [id, layer] : layers_) pending |= layer.current.image && !layer.current.owned;
@@ -476,6 +497,7 @@ public:
         result = vkQueuePresentKHR(g.Queue(), &present);
         timings_.Mark(DesktopPhaseTimings::Present);
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+            Seat::GetInstance()->ReportCursorPresented(scene_.rootId, cursor);
             ++presentationSerial_;
             desktopPresents.fetch_add(1, std::memory_order_relaxed);
             bool freshGameFrame = false;
@@ -582,6 +604,10 @@ private:
         if (!compositor_.SnapshotGpuDesktopScene(direct,snapshots_,next,gl)) {
             next.width=width; next.height=height;
         }
+        // Gamescope's SHM layer currently supports axis-aligned sampling.
+        const auto cursor = AppendCursorLayer(next);
+        if (cursor && (cursor.image.sampling.u[2] != 0 || cursor.image.sampling.v[1] != 0))
+            next.layers.pop_back();
         bool fresh=false;
         for (auto& [id,layer]:layers_) fresh|=layer.current.accepted.pending;
         for (auto& [key,layer]:glLayers_) fresh|=layer->current.accepted.pending;
@@ -624,6 +650,8 @@ private:
                 input.pixels=layer.pixels->data(); input.width=layer.sourceW; input.height=layer.sourceH;
                 input.pixelBytes=layer.pixels->size();
                 if (size_t(input.width)*input.height*4>layer.pixels->size()) return false;
+                input.u0=layer.sampling.u[0]; input.u1=layer.sampling.u[1];
+                input.v0=layer.sampling.v[0]; input.v2=layer.sampling.v[2];
             } else continue;
             // Opaque client content covering the canvas hides all older
             // desktop/decorations. Keep later popup/SHM layers above the game.
@@ -658,6 +686,8 @@ private:
         }
         if (result==-EAGAIN) return true;
         if (result) return Fail("gamescope_gpu_present",VK_ERROR_INITIALIZATION_FAILED);
+        Seat::GetInstance()->ReportCursorPresented(scene_.rootId,
+            cursor && scene_.layers.back().key == UINT64_MAX - 1 ? cursor : CursorOverlay{});
         gamescopeWidth_=frame.width; gamescopeHeight_=frame.height;
         gamescopePolicy_.Presented(policy);
         gamescopeResetHistory_=false; gamescopeLastTick_=tickNs;

@@ -9,6 +9,7 @@
 #include "shm_frame_source.h"     // ShmCommitInfo (SHM 帧上下文随 ShmFrameSource 纯函数迁出)
 #include "committed_surface.h"    // CommittedSurface 快照 (重构第 5A2 步: commit 产物命名快照)
 #include "direct_viewport.h"
+#include "input/cursor_image.h"
 
 // wl_surface 的每个实例携带的数据。
 // 提取为独立头文件: compositor 子模块和 WaylandServer 各自 include, 无需互相依赖。
@@ -24,6 +25,7 @@ struct SurfaceData {
     wl_resource* pendingBuffer = nullptr;
     // attach(NULL) unmaps; a commit without attach preserves current content.
     bool pendingBufferAttached = false;
+    CursorImage cursorImage;
     std::vector<wl_resource*> frameCallbacks;
 
     // per-surface pixel buffer
@@ -34,6 +36,7 @@ struct SurfaceData {
     // Explicit Direct drawable binding, validated against its actual protocol
     // parent at every snapshot. No cross-process numeric-ID routing.
     uint64_t directOwnerKey = 0, directGeneration = 0;
+    int directWidth = 0, directHeight = 0;
     bool directVisible = false;
 
     // toplevel identity
