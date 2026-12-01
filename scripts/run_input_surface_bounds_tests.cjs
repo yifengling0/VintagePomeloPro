@@ -6,13 +6,12 @@ const ts = require(path.resolve(process.argv[2]));
 const root = path.resolve(__dirname, '../entry/src/main/ets');
 const exports_ = {};
 const releases = [];
-let titleBarInset = 0;
 const dispatcher = { setSession() {}, releaseAll: why => releases.push(why) };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(root,
   'service/InputOverlayWindowCoordinator.ets'), 'utf8'), { compilerOptions: {
   target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
 } }).outputText, { exports: exports_, setTimeout() {},
-  AppStorage: { get: () => titleBarInset }, vp2px: value => value * 2, require(id) {
+  require(id) {
   const deps = { '@kit.ArkUI': {}, './LogService': { hilog: { info() {}, warn() {}, error() {} } },
     '../model/AppModels': { DisplayMode: { DESKTOP: 'desktop' } },
     './InputDispatcher': { InputDispatcher: { getInstance: () => dispatcher } } };
@@ -89,10 +88,9 @@ async function main() {
   drawableRect = { left: 0, top: 96, width: 2560, height: 1504 };
   report('desktop', 0, 0, 2560, 1600, replacement);
   await coordinator.boundsOp; expectRect(211, 169, 2560, 1504);
-  // Fullscreen caption hover stays available even before the resized surface reports.
+  // The input overlay covers the full drawable area in immersive fullscreen.
   drawableRect = { left: 0, top: 0, width: 2560, height: 1600 };
-  titleBarInset = 48;
-  await coordinator.syncBounds(); expectRect(211, 169, 2560, 1504);
+  await coordinator.syncBounds(); expectRect(211, 73, 2560, 1600);
   coordinator.protectParentDecor = false;
   // Delayed old resize cannot reposition an overlay after switching sessions.
   holdResize = true;

@@ -208,10 +208,12 @@ public:
             (unsigned long long)releaseFences_, (unsigned long long)producerRetired_, (unsigned long long)releaseErrors_);
     }
 
-    bool Initialize(OHNativeWindow* window, int width, int height) {
-        if (winehua::game::Enabled()) {
+    bool UsesGamescope() const { return gamescopeStop_ != nullptr; }
+
+    bool Initialize(OHNativeWindow* window, int width, int height, bool tryGamescope) {
+        if (tryGamescope) {
             if (InitializeGamescope(window, width, height)) return true;
-            winehua::game::fgState.store(6);
+            winehua::game::fgState.store(VPP_FG_FAILED);
             OH_LOG_WARN(LOG_APP, "Gamescope unavailable, falling back to the desktop presenter");
             if (!DirectDesktopVulkanEnabled()) return false;
         }
@@ -640,7 +642,7 @@ private:
         bool fresh=false;
         for (auto& [id,layer]:layers_) fresh|=layer.current.accepted.pending;
         for (auto& [key,layer]:glLayers_) fresh|=layer->current.accepted.pending;
-        if (!fresh && !repaint && !policyChanged && SameGpuDesktopScene(next,scene_) && width==gamescopeWidth_ && height==gamescopeHeight_ &&
+        if (!fresh && !repaint && !gamescopeResetHistory_ && !policyChanged && SameGpuDesktopScene(next,scene_) && width==gamescopeWidth_ && height==gamescopeHeight_ &&
                 (!gamescopeNextTickNs_ || nowNs<gamescopeNextTickNs_)) {
             if (gamescopeNextTickNs_) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); return true; }
             std::this_thread::sleep_for(std::chrono::milliseconds(8)); return true;
@@ -713,7 +715,13 @@ private:
             }
             close(frame.completion);
         }
-        if (result==-EAGAIN) return true;
+        if (result == -EAGAIN) {
+            // The swapchain needs recreation. Retry even if this was a static
+            // menu and its producer never submits another frame.
+            gamescopeResetHistory_ = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            return true;
+        }
         if (result) {
             OH_LOG_ERROR(LOG_APP, "Gamescope present result=%{public}d output=%{public}ux%{public}u layers=%{public}u displayNs=%{public}llu",
                 result, frame.width, frame.height, frame.count, static_cast<unsigned long long>(frame.displayPeriodNs));
@@ -1250,7 +1258,10 @@ private:
 DirectVulkanDesktopCompositor::DirectVulkanDesktopCompositor(DesktopCompositor& compositor)
     : renderer_(std::make_unique<VulkanDesktopRenderer>(compositor)) {}
 DirectVulkanDesktopCompositor::~DirectVulkanDesktopCompositor() = default;
-bool DirectVulkanDesktopCompositor::Initialize(OHNativeWindow* window, int width, int height) { return renderer_->Initialize(window,width,height); }
+bool DirectVulkanDesktopCompositor::Initialize(OHNativeWindow* window, int width, int height, bool tryGamescope) {
+    return renderer_->Initialize(window, width, height, tryGamescope);
+}
+bool DirectVulkanDesktopCompositor::UsesGamescope() const { return renderer_->UsesGamescope(); }
 bool DirectVulkanDesktopCompositor::Render(int width, int height, bool paused, bool repaint) { return renderer_->Render(width, height, paused, repaint); }
 uint64_t DirectVulkanDesktopCompositor::PresentationSerial() const { return renderer_->PresentationSerial(); }
 int DirectVulkanDesktopCompositor::Width() const { return renderer_->Width(); }

@@ -92,6 +92,7 @@ private:
     struct ZeroCopyConsumer;
     void RenderLoop();
     void VulkanRenderLoop();
+    bool InitEglSurface();
     std::unique_ptr<winehua::direct::DirectVulkanDesktopCompositor> vulkanDesktop_;
     static void OnVSync(long long timestamp, void* data);
     static void OnZeroCopyFrameAvailable(void* data);

@@ -20,7 +20,8 @@ class DirectVulkanDesktopCompositor {
 public:
     explicit DirectVulkanDesktopCompositor(DesktopCompositor& compositor);
     ~DirectVulkanDesktopCompositor();
-    bool Initialize(OHNativeWindow* window, int width, int height);
+    bool Initialize(OHNativeWindow* window, int width, int height, bool tryGamescope);
+    bool UsesGamescope() const;
     bool Render(int width, int height, bool paused = false, bool repaint = false);
     uint64_t PresentationSerial() const;
     int Width() const;

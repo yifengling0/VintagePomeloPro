@@ -33,6 +33,7 @@ STUB = r'''
 #include <memory>
 #include <unordered_set>
 #include "compositor/frame/geometry.h"
+#include "compositor/frame/shm_upload_rows.h"
 #include "common/texture_upload_stats.h"
 #include "common/frame_loop_diagnostics.h"
 #include "compositor/frame/gpu_desktop_scene.h"
@@ -227,7 +228,7 @@ int main() {
     assert(clockCalls==clocksBefore);
     // Changed pixels issue one subimage; resizing issues one allocation.
     r.zeroCopyScene_.layers.back().pixels=std::make_shared<const std::vector<uint8_t>>(
-        std::initializer_list<uint8_t>{0,128,0,128});
+        std::initializer_list<uint8_t>{0,127,0,128});
     measured.timeEnabled=true; r.DrawZeroCopyScene(&measured);
     assert(measured.calls==1 && measured.bytes==4 && measured.cpuUs==1 && clockCalls==clocksBefore+2);
     measured={}; r.zeroCopyScene_.layers.back().sourceW=2;

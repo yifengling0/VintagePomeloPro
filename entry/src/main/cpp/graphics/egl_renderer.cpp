@@ -1,4 +1,5 @@
 #include "graphics/game_presentation.h"
+#include "Embedded.h"
 #include "egl_renderer.h"
 #include "graphics_broker.h"
 #include "gl_capability_probe.h"
@@ -749,7 +750,7 @@ bool EglRenderer::Init(OHNativeWindow* window, int w, int h) {
 
     if (RootCompositing() && (winehua::game::Enabled() || winehua::direct::DirectDesktopVulkanEnabled())) {
         vulkanDesktop_ = std::make_unique<winehua::direct::DirectVulkanDesktopCompositor>(compositor_);
-        if (vulkanDesktop_->Initialize(window, w, h)) {
+        if (vulkanDesktop_->Initialize(window, w, h, winehua::game::Enabled())) {
             running_ = true;
             thread_ = std::thread(&EglRenderer::VulkanRenderLoop, this);
             return true;
@@ -759,11 +760,18 @@ bool EglRenderer::Init(OHNativeWindow* window, int w, int h) {
         // Venus and VirGL have a normal EGL presenter when Gamescope is unavailable.
     }
 
+    if (!InitEglSurface()) return false;
+    running_ = true;
+    thread_ = std::thread(&EglRenderer::RenderLoop, this);
+    return true;
+}
+
+bool EglRenderer::InitEglSurface() {
     // P0-GL-1: 首个窗口出现时做一次 Host EGL/GLES 能力探测 (后台线程, 单次)。
     // 放在这里是因为合成器一定会在会话早期走到, 且此时 EGL 已可用。
     WineHuaProbeHostGlCapability();
 
-    OH_LOG_INFO(LOG_APP, "[EGL] Init tl=%{public}u req=%{public}dx%{public}d", toplevelId_.load(std::memory_order_relaxed), w, h);
+    OH_LOG_INFO(LOG_APP, "[EGL] Init tl=%{public}u req=%{public}dx%{public}d", toplevelId_.load(std::memory_order_relaxed), width_, height_);
 
     // 1. 使用共享 EGLDisplay (全进程只 init 一次)
     display_ = GetSharedDisplay();
@@ -812,9 +820,6 @@ bool EglRenderer::Init(OHNativeWindow* window, int w, int h) {
                     toplevelId_.load(std::memory_order_relaxed), sw, sh, alphaBits);
     }
 
-    running_ = true;
-    thread_ = std::thread(&EglRenderer::RenderLoop, this);
-    OH_LOG_INFO(LOG_APP, "[EGL] tl=%{public}u Init done, render thread started OK", toplevelId_.load(std::memory_order_relaxed));
     return true;
 }
 
@@ -878,8 +883,27 @@ void EglRenderer::VulkanRenderLoop() {
         }
         const auto request = repaint_.CaptureRequest();
         const auto serial = vulkanDesktop_->PresentationSerial();
-        if (!vulkanDesktop_->Render(expectW_ > 0 ? expectW_ : width_, expectH_ > 0 ? expectH_ : height_,
-                renderPaused_.load(std::memory_order_acquire), repaint_.NeedsRedraw(request))) break;
+        const int renderW = expectW_ > 0 ? expectW_ : width_;
+        const int renderH = expectH_ > 0 ? expectH_ : height_;
+        if (!vulkanDesktop_->Render(renderW, renderH, renderPaused_.load(std::memory_order_acquire),
+                                    repaint_.NeedsRedraw(request))) {
+            if (!vulkanDesktop_->UsesGamescope()) break;
+            // Stop drains submitted GPU work and returns producer buffers before
+            // the ordinary presenter attaches to this same desktop and window.
+            vulkanDesktop_.reset();
+            if (!running_) break;
+            winehua::game::fgState.store(VPP_FG_FAILED);
+            repaint_.RequestRedraw();
+            if (winehua::direct::DirectDesktopVulkanEnabled()) {
+                OH_LOG_WARN(LOG_APP, "[GAMESCOPE] present failed, switching to Direct Vulkan");
+                vulkanDesktop_ = std::make_unique<winehua::direct::DirectVulkanDesktopCompositor>(compositor_);
+                if (vulkanDesktop_->Initialize(window_, renderW, renderH, false)) continue;
+            } else {
+                OH_LOG_WARN(LOG_APP, "[GAMESCOPE] present failed, switching to EGL");
+                if (InitEglSurface() && running_) RenderLoop();
+            }
+            break;
+        }
         if (vulkanDesktop_->PresentationSerial() != serial) repaint_.DidPresent(request);
         if (renderPaused_.load(std::memory_order_acquire)) {
             std::unique_lock<std::mutex> lock(vsyncMutex_);

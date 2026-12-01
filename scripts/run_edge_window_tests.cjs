@@ -64,8 +64,7 @@ async function fullscreenTests(){
   const settings = {desktopWindowMode:mode, desktopInputProfileId:'pc-layout',
     virtualInputEnabled:true, showVirtualControls:true, controlOpacity:72};
   const wm={isDesktopMode:true, getDesktopRootId:()=>7,
-    enterImmersiveFullscreen:(_target, _id, allowHover)=>{
-      assert.equal(allowHover,true,'virtual desktop retains the system title-bar hot zone');
+    enterImmersiveFullscreen:()=>{
       requestCount++;
       return new Promise(resolve=>finish=resolve);
     },
@@ -91,7 +90,7 @@ async function fullscreenTests(){
   const win={on:(name,cb)=>events[name]=cb,setWindowTitle(){},setWindowLayoutFullScreen:async()=>{},
     setSpecificSystemBarEnabled:async()=>{},setWindowBackgroundColor:async()=>{},
     setWindowDecorVisible:visible=>assert.equal(visible,true),
-    setWindowTitleButtonVisible:(...buttons)=>titleButtons.push(buttons),getWindowDecorHeight:()=>56,
+    setWindowTitleButtonVisible:(...buttons)=>titleButtons.push(buttons),
     setTitleAndDockHoverShown:async (...flags)=>titleHover.push(flags)};
   device.deviceType='tablet';setting='1';policy.refreshPcMode(ctx);
   assert.equal(policy.isTabletPcMode(),true);
@@ -107,10 +106,8 @@ async function fullscreenTests(){
   finish(true);await firstRequest;
   assert.equal(values.get('vdImmersive'),false);
   events.windowStatusChange(status.FULL_SCREEN);assert.equal(values.get('vdImmersive'),true);
-  assert.equal(values.get('vdTitleBarInsetVp'),56);
-  assert.deepEqual(titleHover.at(-1),[true,true]);
+  assert.deepEqual(titleHover.at(-1),[false,false],'immersive mode disables the system title and Dock hover zones');
   events.windowStatusChange(status.FLOATING);assert.equal(values.get('vdImmersive'),false);
-  assert.equal(values.get('vdTitleBarInsetVp'),0,'windowed content returns to the native drawable area');
   const failed=ability.requestImmersive(win);finish(false);await failed;
   assert.equal(ability.fullscreenRequestPending,false,'failure permits a future retry');
   values.set('vdRestoring',true);events.windowStatusChange(status.MAXIMIZE);
@@ -227,10 +224,10 @@ async function carrierTests(){
   assert.equal(n,2);assert.equal(await wm.enterImmersiveFullscreen({maximize:async()=>{throw Error('rejected');}}),false);
   const presentations=[];
   const recordPresentation={maximize:async mode=>presentations.push(mode)};
-  await wm.enterImmersiveFullscreen(recordPresentation,0,true);
+  await wm.enterImmersiveFullscreen(recordPresentation);
   await wm.enterImmersiveFullscreen(recordPresentation,7);
-  assert.deepEqual(presentations,[windowApi.MaximizePresentation.ENTER_IMMERSIVE,
-    windowApi.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER]);
+  const immersive = windowApi.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER;
+  assert.deepEqual(presentations,[immersive, immersive]);
   console.log('Session carrier pinning, desktop single ownership and fullscreen API fallbacks PASS');
   const windowSizes=[];
   wm.isDesktopMode=false;wm.displayScale=2;wm.scaleBoost=1;wm.fusionUsesSubWindow=()=>false;
