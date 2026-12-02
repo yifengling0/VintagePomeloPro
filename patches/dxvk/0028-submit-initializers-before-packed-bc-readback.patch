@@ -1,0 +1,22 @@
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -3762,7 +3762,7 @@
+       const VkExtent3D pixels = util::snapExtent3D(DstOffset,
+         util::computeBlockExtent(blockCount, dstFormatInfo->blockSize), dstMipExtent);
+       const auto meta = virtualDst ? virtualDst->metadata[pDstLayers->mipLevel + 1] : std::array<uint32_t, 4>();
+-      EmitCs([device = m_device, src = pSrcTexture->GetImage(),
++      EmitCs([parent = m_parent, device = m_device, src = pSrcTexture->GetImage(),
+               dst = pDstTexture->GetImage(), source = *pSrcLayers, target = *pDstLayers,
+               srcOffset = SrcOffset, dstOffset = DstOffset, blockCount, pixels,
+               blockBytes = srcFormatInfo->elementSize, packed = pDstTexture->GetPackedFormat(),
+@@ -3803,6 +3803,9 @@
+               }
+             }
+           } else {
++            // This readback submits its command list ahead of the ordinary D3D11
++            // flush. Submit pending resource initialization before reading it.
++            parent->FlushInitContext();
+             ctx->flushCommandList();
+             device->waitForResource(blocks, DxvkAccess::Write);
+             const auto bytes = blocks->getSliceHandle();

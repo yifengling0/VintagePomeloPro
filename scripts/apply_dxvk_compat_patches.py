@@ -56,23 +56,33 @@ def apply(source=None, verify_only=False, gpu_bc_upload=False, modern=False):
             raise ValueError('DXVK overlay digest mismatch: ' + row['path'])
     command = ['git', '-c', 'safe.directory=' + str(source), '-C', str(source), 'apply']
     experimental = ROOT / 'patches/experimental/gpu-bc-upload/dxvk-legacy.patch'
-    if not gpu_bc_upload and (source / 'src/dxvk/dxvk_meta_bc.cpp').exists():
+    has_experimental = (source / 'src/dxvk/dxvk_meta_bc.cpp').exists()
+    if gpu_bc_upload and has_experimental and stack_applied(source, [*patches, experimental]):
+        from dxvk_runtime_contract import source_digest
+        return source_digest(source / 'src')
+    if has_experimental:
         if verify_only:
-            raise ValueError('Experimental BC overlay is present in the default DXVK source')
-        # Reuse the incremental tree without retaining the experimental code.
+            raise ValueError('DXVK source does not match the requested overlay stack')
+        # The optional overlay sits on top, including when extending an older stack.
         subprocess.run(command + ['--reverse', '--check', str(experimental)], check=True)
         subprocess.run(command + ['--reverse', str(experimental)], check=True)
-    if not (gpu_bc_upload and stack_applied(source, [*patches, experimental])):
-        pending = [] if stack_applied(source, patches) else patches
-        if gpu_bc_upload:
-            pending = [*pending, experimental]
-        for patch in pending:
-            if subprocess.run(command + ['--reverse', '--check', str(patch)], capture_output=True).returncode == 0:
-                continue
-            if verify_only:
-                raise ValueError('DXVK overlay missing: ' + str(patch.relative_to(ROOT)))
-            subprocess.run(command + ['--check', str(patch)], check=True)
-            subprocess.run(command + [str(patch)], check=True)
+    pending = [] if stack_applied(source, patches) else patches
+    if pending and subprocess.run(command + ['--check', str(pending[0])], capture_output=True).returncode:
+        # Later patches can rewrite earlier hunks. Identify the applied prefix
+        # by reversing it in a scratch tree before appending the new suffix.
+        for length in range(len(patches) - 1, 0, -1):
+            if stack_applied(source, patches[:length]):
+                pending = patches[length:]
+                break
+    if gpu_bc_upload:
+        pending = [*pending, experimental]
+    for patch in pending:
+        if subprocess.run(command + ['--reverse', '--check', str(patch)], capture_output=True).returncode == 0:
+            continue
+        if verify_only:
+            raise ValueError('DXVK overlay missing: ' + str(patch.relative_to(ROOT)))
+        subprocess.run(command + ['--check', str(patch)], check=True)
+        subprocess.run(command + [str(patch)], check=True)
     if gpu_bc_upload:
         from dxvk_runtime_contract import source_digest
         return source_digest(source / 'src')

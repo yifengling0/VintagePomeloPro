@@ -1,0 +1,91 @@
+diff --git a/src/dxbc/dxbc_virtual_bc.cpp b/src/dxbc/dxbc_virtual_bc.cpp
+--- a/src/dxbc/dxbc_virtual_bc.cpp
++++ b/src/dxbc/dxbc_virtual_bc.cpp
+@@ -213,6 +213,44 @@
+     }
+     return vec(F2, {normalized[0], normalized[1]});
+   }
++  // Generate one copy of the tap body. The loop shifts the last N decoded
++  // values through per-invocation registers, avoiding dynamic array indexing.
++  // With point filtering only the last value is consumed.
++  template<size_t N, typename EmitTap>
++  static std::array<uint32_t, N> emitFilterTaps(SpirvModule& m, uint32_t count,
++                                                uint32_t colorType, EmitTap emitTap) {
++    const auto uintType = m.defIntType(32, 0);
++    const auto uintPtr = m.defPointerType(uintType, spv::StorageClassPrivate);
++    const auto colorPtr = m.defPointerType(colorType, spv::StorageClassPrivate);
++    const auto index = m.newVar(uintPtr, spv::StorageClassPrivate);
++    std::array<uint32_t, N> registers, values;
++    for (auto& reg : registers) {
++      reg = m.newVar(colorPtr, spv::StorageClassPrivate);
++      m.opStore(reg, m.constfReplicant(0, 4));
++    }
++    m.opStore(index, m.constu32(0));
++    const auto head = m.allocateId(), body = m.allocateId();
++    const auto cont = m.allocateId(), end = m.allocateId();
++    m.opBranch(head);
++    m.opLabel(head);
++    m.opLoopMerge(end, cont, spv::LoopControlDontUnrollMask);
++    m.opBranch(body);
++    m.opLabel(body);
++    const auto i = m.opLoad(uintType, index);
++    const auto value = emitTap(i);
++    for (size_t j = 1; j < N; j++)
++      m.opStore(registers[j-1], m.opLoad(colorType, registers[j]));
++    m.opStore(registers.back(), value);
++    m.opBranch(cont);
++    m.opLabel(cont);
++    const auto next = m.opIAdd(uintType, i, m.constu32(1));
++    m.opStore(index, next);
++    m.opBranchConditional(m.opULessThan(m.defBoolType(), next, count), head, end);
++    m.opLabel(end);
++    for (size_t j = 0; j < N; j++)
++      values[j] = m.opLoad(colorType, registers[j]);
++    return values;
++  }
+   uint32_t DxbcVirtualBc::sampleMip(uint32_t coord, uint32_t mip, uint32_t sampler, uint32_t linear) {
+     auto size = m.opConvertUtoF(F2, dimensions(mip));
+     auto p = m.opFSub(F2, m.opFMul(F2, normalizedCoord(coord, sampler), size),
+@@ -220,16 +258,17 @@
+     auto ip = m.opConvertFtoS(I2, m.opFloor(F2, p));
+     auto x = m.opIAdd(I, comp(I, ip, 0), m.consti32(offsetX));
+     auto y = m.opIAdd(I, comp(I, ip, 1), m.consti32(offsetY));
+-    auto a = addressed(x, y, mip, sampler);
+-    auto b = addressed(m.opIAdd(I, x, m.consti32(1)), y, mip, sampler);
+-    auto c = addressed(x, m.opIAdd(I, y, m.consti32(1)), mip, sampler);
+-    auto d = addressed(m.opIAdd(I, x, m.consti32(1)), m.opIAdd(I, y, m.consti32(1)), mip, sampler);
++    auto taps = emitFilterTaps<4>(m, choose(U, linear, u(4), u(1)), F4, [&] (uint32_t i) {
++      auto px = m.opIAdd(I, x, m.opBitcast(I, bit(i, u(1))));
++      auto py = m.opIAdd(I, y, m.opBitcast(I, shr(i, u(1))));
++      return addressed(px, py, mip, sampler);
++    });
+     auto frac = m.opFract(F2, p);
+     auto fx = comp(F, frac, 0), fy = comp(F, frac, 1);
+     auto splat = [&] (uint32_t v) { return vec(F4, {v, v, v, v}); };
+-    auto top = m.opFMix(F4, a, b, splat(fx));
+-    auto bottom = m.opFMix(F4, c, d, splat(fx));
+-    return choose(F4, linear, m.opFMix(F4, top, bottom, splat(fy)), a);
++    auto top = m.opFMix(F4, taps[0], taps[1], splat(fx));
++    auto bottom = m.opFMix(F4, taps[2], taps[3], splat(fx));
++    return choose(F4, linear, m.opFMix(F4, top, bottom, splat(fy)), taps.back());
+   }
+   uint32_t DxbcVirtualBc::filtered(uint32_t coord, uint32_t lod, uint32_t sampler, uint32_t linear) {
+     auto filter = m.opConvertFtoU(U, comp(F, data(u(sampler * 5 + 2)), 2));
+@@ -237,9 +276,14 @@
+     auto base = choose(F, mipLinear, m.opFloor(F, lod), m.opFloor(F, m.opFAdd(F, lod, f(0.5f))));
+     auto mip = m.opConvertFtoU(U, base);
+     auto next = m.opUMin(U, add(mip, u(1)), m.opISub(U, levels(), u(1)));
+-    auto a = sampleMip(coord, mip, sampler, linear), b = sampleMip(coord, next, sampler, linear);
+-    auto t = choose(F, mipLinear, m.opFract(F, lod), f(0));
+-    return m.opFMix(F4, a, b, vec(F4, {t, t, t, t}));
++    auto twoLevels = m.opLogicalAnd(B, mipLinear, m.opINotEqual(B, mip, next));
++    auto taps = emitFilterTaps<2>(m, choose(U, twoLevels, u(2), u(1)), F4, [&] (uint32_t i) {
++      auto level = choose(U, m.opIEqual(B, i, u(0)), mip, next);
++      return sampleMip(coord, level, sampler, linear);
++    });
++    auto t = m.opFract(F, lod);
++    auto mixed = m.opFMix(F4, taps[0], taps[1], vec(F4, {t, t, t, t}));
++    return choose(F4, twoLevels, mixed, taps.back());
+   }
+   uint32_t DxbcVirtualBc::implicitLod(uint32_t dx, uint32_t dy) {
+     auto size = m.opConvertUtoF(F2, dimensions(u(0)));

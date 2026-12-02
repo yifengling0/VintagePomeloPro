@@ -5,15 +5,15 @@
       "commit": "5dff1d7b3dc3c2cd7f51356b99213bcc427b1af9",
       "sourceSha256": "5d51aa800baffd4c13d74aa7ccb816b8ad37cf0d68b84ffa4953d3d60124df52",
       "files": {
-        "arm64x/d3d11.dll": "f476b2e15562375669a7d53922cf5d8880471c559aa3258b15ba90e1689fb6d7",
-        "arm64x/dxgi.dll": "6af2001f22de897f43c895b70530205bb153a89939c355964fe7da7e1bb4732e",
-        "x64/d3d11.dll": "f476b2e15562375669a7d53922cf5d8880471c559aa3258b15ba90e1689fb6d7",
-        "x64/dxgi.dll": "6af2001f22de897f43c895b70530205bb153a89939c355964fe7da7e1bb4732e",
+        "arm64x/d3d11.dll": "28f052a940d3e6d9dd1dbdc559458482a755df8fd0fa7d5624928d17226f9634",
+        "arm64x/dxgi.dll": "f822472164236fc9c0ed43bc59c2f2b47f24be4aa064bf1b3b036e68c46a8e29",
+        "x64/d3d11.dll": "28f052a940d3e6d9dd1dbdc559458482a755df8fd0fa7d5624928d17226f9634",
+        "x64/dxgi.dll": "f822472164236fc9c0ed43bc59c2f2b47f24be4aa064bf1b3b036e68c46a8e29",
         "x86/d3d10.dll": "fdc8e1972b276420a06707398600a722155cde96016fcf75743ac5381419f2ed",
         "x86/d3d10_1.dll": "16dc92f1ae862a9cb912a75e21b9b8f6cddaf693c7f89d07b42bed93693dba7e",
         "x86/d3d10core.dll": "20222943401ba558776a8226c23c6f408e1440daf46c51e02bbe87edcfc01d82",
-        "x86/d3d11.dll": "86cf3b1662879b4bd50c16febd2c03fd5869925bbe4b81e2900ec3ecd247202f",
-        "x86/dxgi.dll": "33b3aa11e745af0fe023d62ff0ca58a1cd79c1c02856bd05942506c6eb72de73",
+        "x86/d3d11.dll": "f0b43a365abe55e4bd0bf7785dcd05311c1223caebfa12588ed7ae9e0e7e2a1e",
+        "x86/dxgi.dll": "490ffd0a289063bb83abb0a995da385ae73c967ca4c4336764477760196a29d5",
         "x86/d3d9.dll": "e878a2744da4733f2272760718d2d3a619f3387729afe099b629ab9ec3b22e54"
       },
       "patches": [
@@ -124,9 +124,17 @@
         {
           "path": "patches/dxvk/0027-gpu-decode-packed-bc-copies.patch",
           "sha256": "e5454cb63a1ceb293ead68c2884554e9062aa4c6f26f60cb15b3b47787ccc8f4"
+        },
+        {
+          "path": "patches/dxvk/0028-submit-initializers-before-packed-bc-readback.patch",
+          "sha256": "42788d3ebc7936809750ea8eaa8df5f045f3d9f116a767def6bd9eecf014ed70"
+        },
+        {
+          "path": "patches/dxvk/0029-share-bc-filter-taps.patch",
+          "sha256": "1b460db09479140e7f0e9c23189c1d1439395271c562e653a9528882ae3c8151"
         }
       ],
-      "patchedSourceSha256": "49d431a5d7e5ea315b0920c46364fad23ff66f78bac47adbfe942040ee33090c",
+      "patchedSourceSha256": "595b3970887b0c8f077966459d156793953ef526ffffc71f93ffd315314ac7f7",
       "qualification": "host-validated-device-pending",
       "experimentalD3D9Qualification": "opt-in only; programmable/fixed-function and four-format three-mip uploads sampled correctly; EVENT fallback and mip/backing fixes reach real Heaven ship/dragon scenes without observed invalid-call/CS errors; full benchmark, product routing, SWVP/vertex blend and long-session correctness pending",
       "backbufferQualification": "Mini PAL4 windowed DISCARD/one-backbuffer verified with rebuilt PE32 DLL and no configuration override; title/load/menu/resume/original-entry re-entry sampled; other games/fullscreen/long-session pending",
@@ -140,12 +148,12 @@
           "sha256": "01829868aefada671ffbf80f74ec98c71448cbba08d257efc1e65e08d5b42ffb"
         },
         "files": {
-          "x86/d3d11.dll": "a1ba598c2d782b9aaebd392f81cdad1e112839e46c02412d5b578b865fc22dd5",
-          "x86/dxgi.dll": "ee1c4b98f66b1b94dedf1508cd12a47922058e759d873406f2175eeb7e17d072",
-          "arm64x/d3d11.dll": "26ef2b5351d428a9264795e82a2ba12072bb7225fc2157700692ee39e1126c3e",
-          "x64/d3d11.dll": "26ef2b5351d428a9264795e82a2ba12072bb7225fc2157700692ee39e1126c3e",
-          "arm64x/dxgi.dll": "b750416695909514fd0c82835715e543ac8882c65b4ca49d2791311e8cf84f92",
-          "x64/dxgi.dll": "b750416695909514fd0c82835715e543ac8882c65b4ca49d2791311e8cf84f92"
+          "x86/d3d11.dll": "c76007f53d421aa17617cff7fe51dbd3fd255b9c224f33ca2528de50ec8a13e4",
+          "x86/dxgi.dll": "91420af959151e99dca7304890f186fdfabc7c77ed20f42502bc9f51979d29d0",
+          "arm64x/d3d11.dll": "15b17f8f752c9c9fc65eaae45a219613259c96f820ba9861421d1b234b97a7cd",
+          "x64/d3d11.dll": "15b17f8f752c9c9fc65eaae45a219613259c96f820ba9861421d1b234b97a7cd",
+          "arm64x/dxgi.dll": "202c4ec764e34c796e029cde066a25b11fe282e85f67c59173effc1a444833e6",
+          "x64/dxgi.dll": "202c4ec764e34c796e029cde066a25b11fe282e85f67c59173effc1a444833e6"
         }
       }
     },
