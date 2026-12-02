@@ -15,6 +15,8 @@ const TAG = 'WWA';
 
 export default class WineWindowAbility extends UIAbility {
   private toplevelId: number = 0;
+  private initialWidth: number = 0;
+  private initialHeight: number = 0;
   private cleanedUp: boolean = false;
   private mainWindow: window.Window | null = null;
   private stage: window.WindowStage | null = null;
@@ -25,6 +27,8 @@ export default class WineWindowAbility extends UIAbility {
       DeviceCapabilityPolicy.startPcModeMonitoring(this.context);
       const params = want.parameters ?? {};
       this.toplevelId = Number(params.toplevelId) || 0;
+      this.initialWidth = Number(params.w);
+      this.initialHeight = Number(params.h);
       const title = params.title as string ?? '';
 
       hilog.info(DOMAIN, TAG, '[WWA]  onCreate: tl=%{public}d title="%{public}s" launchReason=%{public}d params=%{public}s',
@@ -62,7 +66,7 @@ export default class WineWindowAbility extends UIAbility {
     hilog.info(DOMAIN, TAG, '[WWA] onNewWant reuse tl=%{public}d', this.toplevelId);
   }
 
-  onWindowStageCreate(windowStage: window.WindowStage): void {
+  async onWindowStageCreate(windowStage: window.WindowStage): Promise<void> {
     this.stage = windowStage;
     hilog.info(DOMAIN, TAG, '[WWA]  onWindowStageCreate tl=%{public}d cleanedUp=%{public}s',
       this.toplevelId, this.cleanedUp ? 'yes' : 'no');
@@ -85,9 +89,14 @@ export default class WineWindowAbility extends UIAbility {
         return;
       }
 
+      const manager = WineWindowManager.getInstance();
+      await manager.prepareIndependentWindow(this.toplevelId, mainWindow, this.initialWidth, this.initialHeight);
+      if (this.cleanedUp || this.stage !== windowStage || manager.isDestroyed(this.toplevelId)) return;
+
       // 注册 Window 引用
       WineWindowManager.getInstance().registerWindow(this.toplevelId, mainWindow);
       this.mainWindow = mainWindow;
+      if (this.foreground) manager.setWineDisplayWindow(mainWindow);
       WineImeCoordinator.getInstance().observeWindow(this.toplevelId, mainWindow, true);
       if (this.foreground) WineImeCoordinator.getInstance().foreground(this.toplevelId, mainWindow, true);
       this.applyKeepScreenOn(mainWindow);
@@ -172,10 +181,17 @@ export default class WineWindowAbility extends UIAbility {
     }
   }
 
+  onWindowStageDestroy(): void {
+    if (this.mainWindow) WineWindowManager.getInstance().clearWineDisplayWindow(this.mainWindow);
+    this.mainWindow = null;
+    this.stage = null;
+  }
+
   onForeground(): void {
     AppReviewService.foreground(this.context);
     X11ClipboardService.foreground(this.context);
     this.foreground = true;
+    if (this.mainWindow) WineWindowManager.getInstance().setWineDisplayWindow(this.mainWindow);
     if (this.mainWindow) WineImeCoordinator.getInstance().foreground(this.toplevelId, this.mainWindow, true);
 
     WineWindowManager.getInstance().noteAbilityForeground(this.toplevelId, true);
@@ -216,6 +232,7 @@ export default class WineWindowAbility extends UIAbility {
       return;
     }
     this.cleanedUp = true;
+    if (this.mainWindow) WineWindowManager.getInstance().clearWineDisplayWindow(this.mainWindow);
     WineImeCoordinator.getInstance().unobserveWindow(this.mainWindow);
     hilog.info(DOMAIN, TAG, '[WWA]  cleanup tl=%{public}d START: sendToplevelClose -> destroyToplevel -> unregisterAbility',
       this.toplevelId);

@@ -141,6 +141,7 @@ void WaylandServer::Stop() {
     // OnToplevelDestroyed 不会执行 → ToplevelManager 残留旧 toplevel (重启后
     // 旧窗口画面共存、占 zOrder、不响应事件)。此处显式遍历逐个收口并补发
     // destroyed 通知给 ArkTS (让 Wine 子窗口正确关闭)
+    while (!outputResources_.empty()) wl_resource_destroy(*outputResources_.begin());
     DestroyAllToplevels();
     DirectWineSurfaceReset();
     InputManager::GetInstance()->Shutdown();
@@ -165,6 +166,7 @@ void WaylandServer::EventLoop() {
             OH_LOG_ERROR(LOG_APP, "[WL-ERR] event loop error: %{public}s (errno=%{public}d)",
                          strerror(errno), errno);
         }
+        ApplyPendingOutputSize();
         wl_display_flush_clients(display_);  // dispatch 可能写数据, 之后 flush
 
         // Dispatch's timeout is an upper bound: busy clients can wake it

@@ -445,34 +445,47 @@ void WaylandServer::surface_set_buffer_scale(wl_client*, wl_resource* surface, i
 }
 
 // -- output 实现 --
-void WaylandServer::output_bind(wl_client* client, void* data, uint32_t version, uint32_t id) {
-    OH_LOG_INFO(LOG_APP, "[WL] wl_output bound v=%{public}u", version);
-    wl_resource* res = wl_resource_create(client, &wl_output_interface, version, id);
-    wl_resource_set_implementation(res, &kOutputImpl, data, nullptr);
-    auto* self = static_cast<WaylandServer*>(data);
-    // 发送虚拟显示器信息 (尺寸由 ArkTS 初始化时设置)。
-    // Wine 侧消费方式 (winewayland.drv):
-    // - mode 尺寸/refresh → 显示模式列表, 应用经 ChangeDisplaySettings 见到;
-    //   桌面模式下 explorer 按它铺 desktop 窗口, 全屏游戏按它选渲染分辨率
-    // - geometry 物理尺寸 → 推算 DPI (按 96DPI 基准从默认分辨率折算, 见常量)
-    // - scale 恒 1: Wine 逻辑像素 = 合成像素, 缩放由 ArkTS 侧 effectiveScale 承担
-    int32_t pw = self->OutputWidth(), ph = self->OutputHeight();
-    // 物理尺寸按默认分辨率折算 (1280x720 → 340x190mm ≈ 96DPI)
-    int32_t physW = pw * compositor_consts::kOutputPhysWidthMm / compositor_consts::kDefaultOutputWidth;
-    int32_t physH = ph * compositor_consts::kOutputPhysHeightMm / compositor_consts::kDefaultOutputHeight;
-    OH_LOG_INFO(LOG_APP, "[WL] output_bind: %{public}dx%{public}d (phys %{public}dx%{public}d)",
-                pw, ph, physW, physH);
-    wl_output_send_geometry(res, 0, 0, physW, physH,
-                            WL_OUTPUT_SUBPIXEL_UNKNOWN, "Wine", "Virtual",
+static void SendOutputMode(wl_resource* res, int32_t w, int32_t h, bool initial) {
+    const int version = wl_resource_get_version(res);
+    const int physW = int64_t(w) * compositor_consts::kOutputPhysWidthMm / compositor_consts::kDefaultOutputWidth;
+    const int physH = int64_t(h) * compositor_consts::kOutputPhysHeightMm / compositor_consts::kDefaultOutputHeight;
+    wl_output_send_geometry(res, 0, 0, physW, physH, WL_OUTPUT_SUBPIXEL_UNKNOWN, "Wine", "Virtual",
                             WL_OUTPUT_TRANSFORM_NORMAL);
     wl_output_send_mode(res, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
-                        pw, ph, compositor_consts::kOutputRefreshMillihertz);
-    if (version >= 2) wl_output_send_scale(res, 1);
-    if (version >= 4) {
+                        w, h, compositor_consts::kOutputRefreshMillihertz);
+    if (initial && version >= 2) wl_output_send_scale(res, 1);
+    if (initial && version >= 4) {
         wl_output_send_name(res, "Wine-Virtual-0");
         wl_output_send_description(res, "Virtual output for Wine Wayland driver");
     }
     if (version >= 2) wl_output_send_done(res);
+}
+
+void WaylandServer::ApplyPendingOutputSize() {
+    const auto [w, h] = OutputSize();
+    if (w == session_.outputW && h == session_.outputH) return;
+    {
+        auto lk = toplevelMgr_.Lock();
+        session_.outputW = w;
+        session_.outputH = h;
+    }
+    for (auto* res : outputResources_) SendOutputMode(res, w, h, false);
+}
+
+void WaylandServer::output_bind(wl_client* client, void* data, uint32_t version, uint32_t id) {
+    auto* self = static_cast<WaylandServer*>(data);
+    auto* res = wl_resource_create(client, &wl_output_interface, version, id);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    self->ApplyPendingOutputSize();
+    self->outputResources_.insert(res);
+    wl_resource_set_implementation(res, &kOutputImpl, self, [](wl_resource* resource) {
+        auto* server = static_cast<WaylandServer*>(wl_resource_get_user_data(resource));
+        server->outputResources_.erase(resource);
+    });
+    SendOutputMode(res, self->session_.outputW, self->session_.outputH, true);
 }
 
 // -- surface 实现 --

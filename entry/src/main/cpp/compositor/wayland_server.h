@@ -5,6 +5,7 @@
 #include <thread>
 #include <mutex>
 #include <vector>
+#include <utility>
 #include <functional>
 #include <atomic>
 #include <cstdint>
@@ -131,14 +132,16 @@ public:
     // spurious resizes")。w=h=0 且 resizing=false 表示拖拽结束: Wine 保持
     // 当前尺寸 (0 尺寸 → SWP_NOSIZE) 并退出 size-move。
     void NotifyToplevelResize(uint32_t toplevelId, int32_t w, int32_t h, bool resizing = false);
-    // 设置输出尺寸 (替换硬编码 1280x720)。权威源 = ArkTS 启动时 setOutputSize
-    // (display 物理尺寸 / effectiveScale); 桌面 root 的 resize 不反写 (见
-    // NotifyToplevelResize 注释)。存储 = session_.outputW/H (重构第 6B 步:
-    // 会话共享状态 POD; 旧为 public 字段, 外部读改经 OutputWidth/Height 访问器)
-    void SetOutputSize(int32_t w, int32_t h) { session_.outputW = w; session_.outputH = h; }
-    // 输出尺寸只读访问器 (外部经门面读, 与旧 public 字段同值; 写只经 SetOutputSize)
-    int32_t OutputWidth() const { return session_.outputW; }
-    int32_t OutputHeight() const { return session_.outputH; }
+    // NAPI publishes a complete mode. Launch code can read it immediately,
+    // while Wayland resources and session geometry are updated on the event thread.
+    void SetOutputSize(int32_t w, int32_t h) {
+        if (w > 0 && h > 0) requestedOutput_.store((uint64_t(w) << 32) | uint32_t(h));
+    }
+    std::pair<int32_t, int32_t> OutputSize() const {
+        const uint64_t size = requestedOutput_.load();
+        return {int32_t(size >> 32), int32_t(uint32_t(size))};
+    }
+    int32_t OutputWidth() const { return OutputSize().first; }
     int32_t GetWorkAreaHeight();  // 排除任务栏后的可用高度
     // 输入命中顶层 toplevel 查询 (NAPI 入口 findToplevelAt 唯一调用方 —
     // 入口模块保留委托; 业务层 InputManager 已改直呼 InputResolver,
@@ -297,6 +300,10 @@ private:
     std::atomic<bool> running_{false};
 
     // toplevel 状态存储已移入 ToplevelManager (compositor/toplevel_manager.h)
+    std::atomic<uint64_t> requestedOutput_{(uint64_t(compositor_consts::kDefaultOutputWidth) << 32) |
+                                           compositor_consts::kDefaultOutputHeight};
+    std::unordered_set<wl_resource*> outputResources_;
+    void ApplyPendingOutputSize();
     ToplevelManager toplevelMgr_;
     uint32_t gamePresentationTarget_ = 0; // guarded by toplevelMgr_
 

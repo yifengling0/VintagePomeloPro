@@ -26,7 +26,7 @@ methods = '\n'.join(method(signature) for signature in [
 scale_policy = (ROOT / 'entry/src/main/ets/model/DisplayScalePolicy.ets').read_text().replace('export ', '')
 fixture = scale_policy + '''\nclass Manager {
 displayScale=1; scaleBoost=1; outputScalePercent=100;
-outputHostWidth=0; outputHostHeight=0; outputHostDisplayId=-1; mainWindow=null;
+outputHostWidth=0; outputHostHeight=0; outputHostDisplayId=-1; mainWindow=null; wineDisplayWindow=null;
 presentationMode=WinePresentationMode.DESKTOP; isDesktopMode=true; desktopRootId=0;
 ''' + methods + '\n}\nglobalThis.Manager=Manager;'
 runner = '''const ts = require(TS_MODULE);
@@ -135,7 +135,28 @@ if (m.prepareWineDpi) {
     assert.strictEqual(dpis.at(-1),144,'external display uses its own system UI scale');
     m.prepareOutputForOrientation(settings.desktopOrientation);
     assert.deepStrictEqual(last(),[3840,2160],'initial output follows the launcher onto the external display');
+    const host = {id:8,width:1600,height:1200,densityPixels:2};
+    m.wineDisplayWindow={getWindowProperties:()=>({displayId:host.id})};
+    global.display.getDisplayByIdSync = id => id === host.id ? host : external;
+    m.setOutputScalePercent(100);
+    assert.deepStrictEqual(configures.at(-1),[7,1600,1200]);
+    const settled=configures.length;
+    m.setOutputScalePercent(100);
+    assert.equal(configures.length,settled,'same physical display during a drag does not configure Wine');
+    host.width=3200; host.height=2400;
+    m.setOutputScalePercent(100);
+    assert.deepStrictEqual(last(),[3200,2400]);
+    assert.deepStrictEqual(configures.at(-1),[7,3200,2400],'existing root follows a mode change with unchanged display ID');
+    m.setOutputScalePercent(125);
+    assert.deepStrictEqual(configures.at(-1),[7,2560,1920]);
+    host.id=9; host.width=1200; host.height=1600; host.densityPixels=1.5;
+    m.prepareOutputForOrientation('landscape');
+    assert.deepStrictEqual(last(),[960,1280],'PC output follows portrait monitor without swapping axes');
+    assert.equal(m.displayScale,1.5);
     global.display.getDisplayByIdSync = () => { throw new Error('display disconnected'); };
+    m.setOutputScalePercent(100);
+    assert.deepStrictEqual(last(),[960,1280],'transient display loss preserves the live output');
+    m.wineDisplayWindow=null;
     m.prepareWineDpi(100);
     assert.strictEqual(dpis.at(-1),120,'a disconnected external display falls back to the default');
     managed=false;

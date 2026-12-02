@@ -63,7 +63,7 @@ async function fullscreenTests(){
   const attached = [], detached = [], exited = [], titleButtons = [], titleHover = [];
   const settings = {desktopWindowMode:mode, desktopInputProfileId:'pc-layout',
     virtualInputEnabled:true, showVirtualControls:true, controlOpacity:72};
-  const wm={isDesktopMode:true, getDesktopRootId:()=>7,
+  const wm={isDesktopMode:true, refreshManagedDisplay(){}, getDesktopRootId:()=>7,
     enterImmersiveFullscreen:()=>{
       requestCount++;
       return new Promise(resolve=>finish=resolve);
@@ -250,6 +250,36 @@ async function carrierTests(){
   wm.onHostWindowRectChange(77,{reason:6,rect:rect(1280,960)});
   await new Promise(resolve=>setTimeout(resolve,550));
   assert.equal(wm.isHostWindowResizing(77),false,'unresponsive client cannot retain resize state forever');
+  wm.scaleBoost=0.625;
+  const attempts=[];
+  wm.uiAbilityContext={startAbility:async (want, options)=>{
+    attempts.push(options);
+    if (options && want.parameters.toplevelId===89) throw {code:801};
+  }};
+  await wm.startWineWindowAbility(88,'{"w":1600,"h":1200}');
+  assert.equal(attempts[0].windowWidth,2000);
+  assert.equal(attempts[0].windowHeight,1500);
+  await wm.startWineWindowAbility(89,'{"w":1600,"h":1200}');
+  assert.equal(attempts.length,3);
+  assert.equal(attempts.at(-1),undefined,'unsupported size hints retry using default launch options');
+  let actual={width:800,height:600}, requested=[], windowStatus=status.FLOATING;
+  const freeform={getWindowStatus:()=>windowStatus,getWindowProperties:()=>({windowRect:actual}),
+    resize:async (w,h)=>{requested.push([w,h]);actual={width:Math.min(1800,w),height:Math.min(1350,h)};}};
+  await wm.prepareIndependentWindow(88,freeform,1600,1200);
+  assert.deepEqual(requested,[[2000,1500]]);
+  assert.equal(actual.width,1800,'WMS can constrain the request');
+  actual={width:2000,height:1500};
+  await wm.prepareIndependentWindow(88,freeform,1600,1200);
+  windowStatus=status.MAXIMIZE;
+  await wm.prepareIndependentWindow(88,freeform,640,480);
+  windowStatus=status.FLOATING;
+  wm.pendingEvents.set(88,[['geometry','{}']]);
+  await wm.prepareIndependentWindow(88,freeform,640,480);
+  wm.pendingEvents.delete(88);
+  const rejected={...freeform,resize:async()=>{throw Error('WMS denied resize');}};
+  await wm.prepareIndependentWindow(88,rejected,640,480);
+  assert.equal(requested.length,1,'accepted size, maximized state and newer geometry take priority');
+  console.log('PC initial size, constrained windows, rejected hints and newer geometry PASS');
   console.log('Managed border resize state, Wine acknowledgment, feedback isolation and bounded teardown PASS');
 
 

@@ -1,6 +1,7 @@
 import { DEFAULT_WINE_DPI, resolveOutputScale, resolveWineDpi } from '../model/DisplayScalePolicy';
 import { InputRouter } from './InputRouter';
-import { common, Want } from '@kit.AbilityKit';
+import { common, StartOptions, Want } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { window, display } from '@kit.ArkUI';
 import { hilog } from './LogService';
 import { pointer } from '@kit.InputKit';
@@ -61,6 +62,7 @@ export class WineWindowManager {
   // the landscape output used by Explorer's fixed-resolution /desktop shell.
   private outputHostWidth: number = 0;
   private outputHostHeight: number = 0;
+  private wineDisplayWindow: window.Window | null = null;
   private outputHostDisplayId: number = -1;
   // 标题栏 + 边框总高度 (VP), 用于窗口 resize
   // = getWindowDecorHeight() + decorBorderOffset
@@ -322,13 +324,16 @@ export class WineWindowManager {
   }
 
   private getWineLaunchDisplay(): display.Display {
-    const displayId = this.mainWindow?.getWindowProperties().displayId;
+    const host = AppSettingsStore.getInstance().usesManagedWineWindows()
+      ? this.wineDisplayWindow ?? this.mainWindow : this.mainWindow;
+    const displayId = host?.getWindowProperties().displayId;
     if (displayId !== undefined) {
       try {
         return display.getDisplayByIdSync(displayId);
       } catch (error) {
         hilog.warn(DOMAIN, TAG, '[MW] display %{public}d unavailable: %{public}s',
           displayId, JSON.stringify(error));
+        if (host && host === this.wineDisplayWindow) throw new Error('Wine window display is unavailable');
       }
     }
     return display.getDefaultDisplaySync();
@@ -357,10 +362,43 @@ export class WineWindowManager {
     }
   }
 
+  private displayChanged = (): void => this.refreshManagedDisplay();
+
+  setWineDisplayWindow(host: window.Window): void {
+    if (this.wineDisplayWindow !== host) {
+      if (this.wineDisplayWindow) this.clearWineDisplayWindow(this.wineDisplayWindow);
+      this.wineDisplayWindow = host;
+      try { display.on('change', this.displayChanged); } catch (_) {}
+      try { host.on('displayIdChange', this.displayChanged); } catch (_) {}
+    }
+    this.refreshManagedDisplay();
+  }
+
+  clearWineDisplayWindow(host: window.Window): void {
+    if (this.wineDisplayWindow !== host) return;
+    this.wineDisplayWindow = null;
+    try { display.off('change', this.displayChanged); } catch (_) {}
+    try { host.off('displayIdChange', this.displayChanged); } catch (_) {}
+  }
+
+  refreshManagedDisplay(): void {
+    if (AppSettingsStore.getInstance().usesManagedWineWindows()) this.setOutputScalePercent(this.outputScalePercent);
+  }
+
   setOutputScalePercent(value: number): void {
     const nextScale = Math.max(75, Math.min(150, value));
     try {
       const currentDisplay = this.getWineLaunchDisplay();
+      if (AppSettingsStore.getInstance().usesManagedWineWindows()) {
+        const safe = this.desktopDisplaySafeSize(currentDisplay.width, currentDisplay.height);
+        if (currentDisplay.width <= 0 || currentDisplay.height <= 0 || currentDisplay.densityPixels <= 0) return;
+        if (this.outputHostDisplayId === currentDisplay.id && this.outputHostWidth === safe.width &&
+          this.outputHostHeight === safe.height && this.displayScale === currentDisplay.densityPixels &&
+          this.outputScalePercent === nextScale) return;
+        this.outputScalePercent = nextScale;
+        this.syncOutputSize(safe.width, safe.height, true, currentDisplay);
+        return;
+      }
       const hasGeometry = this.outputHostDisplayId === currentDisplay.id &&
         this.outputHostWidth > 0 && this.outputHostHeight > 0;
       if (nextScale === this.outputScalePercent && hasGeometry) return;
@@ -376,7 +414,8 @@ export class WineWindowManager {
     }
   }
 
-  syncOutputSize(widthPx: number, heightPx: number, forceToplevelResize: boolean = false): boolean {
+  syncOutputSize(widthPx: number, heightPx: number, forceToplevelResize: boolean = false,
+    managedDisplay?: display.Display): boolean {
     if (widthPx <= 0 || heightPx <= 0) return false;
     try {
       // Phone orientation transactions can first expose the old rectangle.
@@ -393,7 +432,7 @@ export class WineWindowManager {
           return false;
         }
       }
-      const currentDisplay = this.getWineLaunchDisplay();
+      const currentDisplay = managedDisplay ?? this.getWineLaunchDisplay();
       this.displayScale = Math.max(0.1, currentDisplay.densityPixels);
       const geometry = resolveOutputScale(this.outputScalePercent, widthPx, heightPx, this.displayScale);
       const effectiveScale = geometry.scale;
@@ -415,7 +454,7 @@ export class WineWindowManager {
       // Index 浮窗: 缩略/缩放动画中 letterbox, 只在 prepareOutputForOrientation
       // (force) 时改 Wine 桌面尺寸, 避免 explorer 再提交一个 desktop-shell。
       if (this.presentationMode === WinePresentationMode.DESKTOP && this.desktopRootId > 0 &&
-        !(AppSettingsStore.getInstance().usesManagedWineWindows() && this.isDesktopMode) &&
+        (managedDisplay !== undefined || !AppSettingsStore.getInstance().usesManagedWineWindows()) &&
         this.shouldNotifyDesktopToplevelResize(forceToplevelResize)) {
         testNapi.notifyToplevelResize(this.desktopRootId, outW, outH);
       }
@@ -438,6 +477,10 @@ export class WineWindowManager {
   prepareOutputForOrientation(setting: ScreenOrientationSetting): void {
     try {
       const d = this.getWineLaunchDisplay();
+      if (AppSettingsStore.getInstance().usesManagedWineWindows()) {
+        this.setOutputScalePercent(this.outputScalePercent);
+        return;
+      }
       let width = d.width;
       let height = d.height;
       const isLandscape = width >= height;
@@ -527,6 +570,25 @@ export class WineWindowManager {
     if (state.timer >= 0) clearTimeout(state.timer);
     this.hostResizes.delete(id);
     testNapi.notifyToplevelResizeEnd(id);
+  }
+
+  async prepareIndependentWindow(id: number, win: window.Window, width: number, height: number): Promise<void> {
+    // Some window managers ignore initial StartOptions. Request the size once
+    // before creating the Surface, leaving system limits and later Wine events authoritative.
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+      this.destroyed.has(id) || this.fullscreenWindows.has(id)) return;
+    if (this.pendingEvents.get(id)?.some((item: [string, string]) =>
+      item[0] === 'geometry' || item[0] === 'resize' || item[0] === 'maximized' || item[0] === 'fullscreen')) return;
+    try {
+      if (win.getWindowStatus() !== window.WindowStatusType.FLOATING) return;
+      const rect = win.getWindowProperties().windowRect;
+      const scale = this.getEffectiveScale();
+      const w = Math.max(1, Math.round(width * scale));
+      const h = Math.max(1, Math.round(height * scale));
+      if (rect.width !== w || rect.height !== h) await win.resize(w, h);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, '[MW] initial size #%{public}d: %{public}s', id, JSON.stringify(error));
+    }
   }
 
   registerWindow(toplevelId: number, win: window.Window): void {
@@ -719,11 +781,11 @@ export class WineWindowManager {
     return context;
   }
 
-  private startHostAbility(want: Want): Promise<void> {
+  private startHostAbility(want: Want, options?: StartOptions): Promise<void> {
     const context = this.hostAbilityContext();
     if (!context) return Promise.reject(new Error('Foreground host context unavailable'));
     try {
-      return context.startAbility(want);
+      return options ? context.startAbility(want, options) : context.startAbility(want);
     } catch (error) {
       return Promise.reject(error);
     }
@@ -1452,7 +1514,20 @@ export class WineWindowManager {
     hilog.info(DOMAIN, TAG, '[MW] startAbility want: bundle=%{public}s ability=%{public}s params=%{public}s',
       want.bundleName ?? '', want.abilityName ?? '', JSON.stringify(want.parameters));
 
-    return this.startHostAbility(want).then(() => {
+    // WMS applies these pixel dimensions only to a freeform window, before its
+    // first Surface. Its accepted size (including system limits) drives Wine.
+    const scale = this.getEffectiveScale();
+    let options: StartOptions | undefined = undefined;
+    if (Number.isFinite(initW) && Number.isFinite(initH) && initW > 0 && initH > 0) {
+      options = { windowWidth: Math.max(1, Math.round(initW * scale)),
+        windowHeight: Math.max(1, Math.round(initH * scale)) };
+    }
+    const started = this.startHostAbility(want, options).catch((error: BusinessError) => {
+      if (options && (error.code === 401 || error.code === 801) &&
+        this.pendingStarts.has(id) && !this.destroyed.has(id)) return this.startHostAbility(want);
+      return Promise.reject(error);
+    });
+    return started.then(() => {
       hilog.info(DOMAIN, TAG, '[MW] OK startAbility #%{public}d resolved (AMS accepted)', id);
       // AMS acknowledgement precedes onWindowStageCreate. Keep the reservation
       // until registerWindow/destroy so native ownership polling cannot launch

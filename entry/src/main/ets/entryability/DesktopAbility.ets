@@ -33,6 +33,7 @@ export default class DesktopAbility extends UIAbility {
   private vdStatusAttached: boolean = false;
   private pcModeListener: () => void = () => {
     if (!this.mainWindow || !this.lastAppliedWindowMode) return;
+    WineWindowManager.getInstance().refreshManagedDisplay();
     void this.applyDesktopWindowMode(this.mainWindow).then((): void => {
       if (this.foreground) this.attachInputOverlay();
     }).catch((error: Error) => {
@@ -76,6 +77,7 @@ export default class DesktopAbility extends UIAbility {
       initialWindow = windowStage.getMainWindowSync();
       if (initialWindow) {
         this.mainWindow = initialWindow;
+        WineWindowManager.getInstance().setWineDisplayWindow(initialWindow);
         // Wait for the orientation transaction before constructing the ArkUI
         // scene. Otherwise the scene and native Wine output are born with the
         // default portrait rectangle and can remain a white, stale surface.
@@ -140,6 +142,7 @@ export default class DesktopAbility extends UIAbility {
             this.synchronizeDesktopWindow(initialRect.width, initialRect.height);
           }
           mw.on('windowRectChange', () => {
+            WineWindowManager.getInstance().refreshManagedDisplay();
             InputOverlayWindowCoordinator.getInstance().syncBounds().catch(() => {});
           });
           this.attachInputOverlay();
@@ -229,6 +232,7 @@ export default class DesktopAbility extends UIAbility {
     this.foreground = true;
     if (this.mainWindow) WineImeCoordinator.getInstance().foreground(0, this.mainWindow, true);
     DeviceCapabilityPolicy.refreshPcMode(this.context);
+    if (this.mainWindow) WineWindowManager.getInstance().setWineDisplayWindow(this.mainWindow);
     hilog.info(DOMAIN, TAG, '[DWA] onForeground tl=%{public}d', this.toplevelId);
     WineWindowManager.getInstance().markDesktopAbilityForeground(this.toplevelId);
     InputRouter.getInstance().setActiveToplevel(WineWindowManager.getInstance().getDesktopRootId());
@@ -293,6 +297,7 @@ export default class DesktopAbility extends UIAbility {
   onDestroy(): void {
     AppReviewService.background(this.context);
     WineImeCoordinator.getInstance().unobserveWindow(this.mainWindow);
+    if (this.mainWindow) WineWindowManager.getInstance().clearWineDisplayWindow(this.mainWindow);
     DeviceCapabilityPolicy.removePcModeListener(this.pcModeListener);
     DeviceCapabilityPolicy.stopPcModeMonitoring(this.context);
     hilog.info(DOMAIN, TAG, '[DWA] onDestroy tl=%{public}d', this.toplevelId);

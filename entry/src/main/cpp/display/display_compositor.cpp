@@ -970,8 +970,9 @@ extern "C" void WineHua_DisplayRoute_StartWithSurface(uint64_t surface_id,
                  * 屏幕 == wine 桌面由构造保证。smoke 台架带 dr surface
                  * (window 非 NULL), 仍走 ohos_output 的 800x600 校准口径。 */
                 auto *wsess = WaylandServer::GetInstance();
-                cw = wsess->OutputWidth() > 0 ? wsess->OutputWidth() : 1280;
-                ch = wsess->OutputHeight() > 0 ? wsess->OutputHeight() : 720;
+                const auto size = wsess->OutputSize();
+                cw = size.first;
+                ch = size.second;
             }
             /* 出图链延后到事件循环第一拍 (定时器晚于 Xwayland 的 spawn idle):
              * 先 fork 子进程, 再做 GL —— 次序约束与实测见 DeferredOutputChainStart

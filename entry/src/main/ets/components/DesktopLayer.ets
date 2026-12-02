@@ -49,8 +49,11 @@ class DesktopController extends XComponentController {
         // 浮窗模式: 桌面分辨率由 prepareOutputForOrientation 设定, XComponent
         // 只做 letterbox 显示口。动画中/缩略态/全屏态都不要 syncOutputSize,
         // 否则 explorer 会再提交 desktop-shell。
-        if (DeviceCapabilityPolicy.usesManagedWineWindows() ||
-          AppSettingsStore.getInstance().getGlobalSettings().desktopWindowMode === DesktopWindowMode.FLOATING) {
+        if (DeviceCapabilityPolicy.usesManagedWineWindows()) {
+          WineWindowManager.getInstance().refreshManagedDisplay();
+          return;
+        }
+        if (AppSettingsStore.getInstance().getGlobalSettings().desktopWindowMode === DesktopWindowMode.FLOATING) {
           hilog.info(DOMAIN, 'LIFE', '[XComp] floating: skip root resize, letterbox full desktop');
           return;
         }

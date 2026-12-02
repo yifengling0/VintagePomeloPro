@@ -238,7 +238,7 @@ static void tl_set_fullscreen(wl_client* client, wl_resource* tlRes, wl_resource
     // (含任务栏区, 全屏应覆盖)。Wine 可保持自己的分辨率不变 (fullscreen
     // 对任意尺寸兼容, 见 winewayland wayland_surface_config_is_compatible),
     // 缩放由合成器完成
-    int32_t fw = ws->OutputWidth(), fh = ws->OutputHeight();
+    const auto [fw, fh] = ws->OutputSize();
     XdgConfigureSend(tlRes, xdg->xdgSurface, fw, fh,
                      {XDG_TOPLEVEL_STATE_FULLSCREEN, XDG_TOPLEVEL_STATE_ACTIVATED});
     ws->PostToplevelEvent(sd->toplevelId, ToplevelEventType::Fullscreen);
