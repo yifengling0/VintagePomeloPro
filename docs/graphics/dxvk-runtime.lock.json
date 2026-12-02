@@ -3,12 +3,12 @@
   "commit": "01febe2d48fdce76b581369a1d526d2d33b75c7a",
   "sourceSha256": "6047450311643f2b992fd2154d2563327ffffda7fa587d1713232025917c0c59",
   "files": {
-    "arm64x/d3d11.dll": "0fe8ca8c15971620e1d0baabefb0268a7a4758794e7f1d123bf2706b1bb9abcd",
-    "arm64x/dxgi.dll": "62012aad53b9780b5344ee1f7156d32b02d9317615b042d23e3ebde97e18812f",
-    "x64/d3d11.dll": "0fe8ca8c15971620e1d0baabefb0268a7a4758794e7f1d123bf2706b1bb9abcd",
-    "x64/dxgi.dll": "62012aad53b9780b5344ee1f7156d32b02d9317615b042d23e3ebde97e18812f",
-    "x86/d3d11.dll": "c84e973ad0c0c8c64feb779a05c89015e9e9f9c6e0dfcf31b19a74ae41f6fd36",
-    "x86/dxgi.dll": "ea7b0c57a24f5bd23da958c6535085dba9cda5135c2e6f1d869c3bb9d525ea78"
+    "arm64x/d3d11.dll": "fdd7e3a2f99557ea7b282eb4ddbd927b36c49b6511c87169e622789ea4693132",
+    "arm64x/dxgi.dll": "6d0254244f24809932d6a60268ed4ec2e37b200be00507edea51c59c87745115",
+    "x64/d3d11.dll": "fdd7e3a2f99557ea7b282eb4ddbd927b36c49b6511c87169e622789ea4693132",
+    "x64/dxgi.dll": "6d0254244f24809932d6a60268ed4ec2e37b200be00507edea51c59c87745115",
+    "x86/d3d11.dll": "672d1721bbf0a266ca8721b09f6318e7d6a53a0696e10354abcf683c99f80e7f",
+    "x86/dxgi.dll": "f58536499f1be073e1f9ccea619a660e62af9a9d5c90423fad0dd6052f88d009"
   },
   "patches": [
     {
@@ -30,7 +30,12 @@
     {
       "path": "patches/dxvk-modern/0005-gpu-decode-packed-bc-copies.patch",
       "sha256": "1361415e9837ac757ad1a6e1bba77595e92962f896fd3897f99194adc7a8a07e"
+    },
+    {
+      "path": "patches/dxvk/0029-share-bc-filter-taps.patch",
+      "baseSourceSha256": "858b957fbbd11c2c6ed23061d8bcf7835e0cb6020a102c4c388f113900d5ff17",
+      "sha256": "1b460db09479140e7f0e9c23189c1d1439395271c562e653a9528882ae3c8151"
     }
   ],
-  "patchedSourceSha256": "858b957fbbd11c2c6ed23061d8bcf7835e0cb6020a102c4c388f113900d5ff17"
+  "patchedSourceSha256": "0e3e9de7e7f462e07f0708b51bba0aa07e53fe6e804ce58f0ff38d21c853f72c"
 }

@@ -41,9 +41,14 @@ def apply(source=None, verify_only=False, gpu_bc_upload=False, modern=False):
         for row, patch in zip(pin.get('patches', []), patches):
             if hashlib.sha256(patch.read_bytes().replace(b'\r\n', b'\n')).hexdigest() != row['sha256']:
                 raise ValueError('DXVK overlay digest mismatch: ' + row['path'])
-        if not verify_only and patches and source_digest(source / 'src') == pin['sourceSha256']:
-            command = ['git', '-c', 'safe.directory=' + str(source), '-C', str(source), 'apply']
-            subprocess.run(command + [str(patch) for patch in patches], check=True)
+        if not verify_only and patches:
+            current = source_digest(source / 'src')
+            starts = {row['baseSourceSha256']: i for i, row in enumerate(pin['patches'])
+                      if 'baseSourceSha256' in row}
+            starts[pin['sourceSha256']] = 0
+            if current in starts:
+                command = ['git', '-c', 'safe.directory=' + str(source), '-C', str(source), 'apply']
+                subprocess.run(command + [str(patch) for patch in patches[starts[current]:]], check=True)
         validate_modern_source(source)
         return pin['patchedSourceSha256']
 
