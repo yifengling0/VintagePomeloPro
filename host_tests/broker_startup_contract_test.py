@@ -43,6 +43,7 @@ PREFIX = r'''
 #include <deque>
 #include <dirent.h>
 #include <fcntl.h>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 #include <cstdio>
@@ -56,7 +57,15 @@ void UpsertEnvLine(std::vector<std::string>& env, const std::string& line) {
     }), env.end());
     env.push_back(line);
 }
-void AppendVulkanRuntimeEnv(std::vector<std::string>&, const std::string&) {}
+void RemoveEnvLine(std::vector<std::string>& env, const std::string& key) {
+    const auto prefix = key + '=';
+    env.erase(std::remove_if(env.begin(), env.end(), [&](const auto& line) {
+        return line.rfind(prefix, 0) == 0;
+    }), env.end());
+}
+void AppendVulkanRuntimeEnv(std::vector<std::string>& env, const std::string& bin) {
+    UpsertEnvLine(env, "VK_DRIVER_FILES=" + bin + "/guest_vulkan/share/vulkan/icd.d/venus_icd." WINE_WINE_ARCH ".json");
+}
 void AppendWineDpiEnv(std::vector<std::string>& env) { UpsertEnvLine(env, "WINEHUA_LOGPIXELS=192"); }
 using winehua::spawn::Request;
 using winehua::spawn::EncodeEntry;
@@ -256,9 +265,12 @@ static void Routes() {
     puts("launch: Start, real IPC receiver and real phone packets preserve 64 KiB/256 argv; fd and final budgets passed");
 }
 static void FixedImageRoute() {
+    namespace fs = std::filesystem;
     // The non-PIE harness occupies the same preferred base used by the fixture.
-    char path[]="/tmp/vp-broker-fixed-image-XXXXXX";
-    int fd=mkstemp(path); assert(fd>=0);
+    char runtime[] = "/tmp/vp-broker-fixed-image-XXXXXX";
+    assert(mkdtemp(runtime));
+    const std::string path = std::string(runtime) + "/launcher.exe";
+    int fd = open(path.c_str(), O_CREAT | O_WRONLY, 0600); assert(fd >= 0);
     unsigned char image[512]{};
     image[0]='M'; image[1]='Z'; image[60]=64;
     auto p=image+64; p[0]='P'; p[1]='E'; p[4]=0x4c; p[5]=1;
@@ -266,25 +278,45 @@ static void FixedImageRoute() {
     p[54]=0x40; p[82]=1;
     assert(write(fd,image,sizeof(image))==sizeof(image)); close(fd);
     phoneMode=false; SetBrokerDirectNcpSessionDefault(true);
-    auto r=Basic(); r.argv={"wine",path};
+    auto r=Basic(); r.argv={"wine",path}; r.bin=runtime;
     assert(!RoundTrip(r,0)); assert(route==0);
     r.env.push_back("WINEHUA_DIRECT_NCP=1");
     assert(!RoundTrip(r,0)); assert(route==0);
     // DYNAMIC_BASE cannot promise compatibility with the host's heap.
-    fd=open(path,O_WRONLY); assert(fd>=0); image[158]=0x40;
+    fd=open(path.c_str(),O_WRONLY); assert(fd>=0); image[158]=0x40;
     assert(write(fd,image,sizeof(image))==sizeof(image)); close(fd);
     assert(!RoundTrip(r,0)); assert(route==0);
     const int previousAudio=audioOpened, previousLaunches=launches;
     r.env.push_back("WINEHUA_VULKAN_BACKEND=direct");
     assert(RoundTrip(r,0)==-ENOENT);
     assert(audioOpened==previousAudio && launches==previousLaunches);
-    r.env.pop_back();
+    const auto icd = fs::path(runtime) / "guest_vulkan/share/vulkan/icd.d/venus_icd." WINE_WINE_ARCH ".json";
+    fs::create_directories(icd.parent_path());
+    fd = open(icd.c_str(), O_CREAT | O_WRONLY, 0600); assert(fd >= 0); close(fd);
+    assert(!RoundTrip(r, 0) && route == 0);
+    using winehua::spawn::ImageEnvironment;
+    assert(ImageEnvironment(delivered, "WINEHUA_VULKAN_BACKEND") == "venus");
+    assert(ImageEnvironment(delivered, "VK_DRIVER_FILES") == icd.string());
+
+    auto child = r;
+    child.argv = {"wine", "C:\\Game\\game.exe"};
+    child.env = delivered.env;
+    assert(!RoundTrip(child, 0) && route == 1);
+    assert(ImageEnvironment(delivered, "WINEHUA_VULKAN_BACKEND") == "direct");
+    assert(ImageEnvironment(delivered, "VK_DRIVER_FILES").empty());
+    UpsertEnvLine(child.env, "WINEHUA_DIRECT_NCP=0");
+    assert(!RoundTrip(child, 0) && route == 0);
+    assert(ImageEnvironment(delivered, "WINEHUA_VULKAN_BACKEND") == "venus");
+
     // A genuine free PE32 range retains the Direct session path.
     p[54]=0; p[55]=0x70;
-    fd=open(path,O_WRONLY); assert(fd>=0);
+    fd=open(path.c_str(),O_WRONLY); assert(fd>=0);
     assert(write(fd,image,sizeof(image))==sizeof(image)); close(fd);
     assert(!RoundTrip(r,0)); assert(route==1);
-    SetBrokerDirectNcpSessionDefault(false); unlink(path);
+    assert(ImageEnvironment(delivered, "WINEHUA_VULKAN_BACKEND") == "direct");
+    SetBrokerDirectNcpSessionDefault(false);
+    fs::remove_all(runtime);
+    puts("graphics: clean PE32 launcher falls back to Venus, Create/IPC games recover Direct, system-start retains Venus");
 }
 static void Readers() {
     auto queues=std::make_shared<BrokerQueues>();

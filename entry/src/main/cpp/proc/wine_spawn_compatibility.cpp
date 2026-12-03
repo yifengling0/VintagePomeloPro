@@ -1,4 +1,5 @@
 #include "wine_spawn_compatibility.h"
+#include "program_compat.h"
 #include "wine_image_policy.h"
 #include "graphics/graphics_profile.h"
 #include "wine/wine_env.h"
@@ -24,6 +25,52 @@ constexpr OpenGLOverride steamOpenGLOverrides[] = {
     { "MESA_GL_VERSION_OVERRIDE", "3.3FC", "WINEHUA_STEAM_PREVIOUS_GL_VERSION" },
     { "MESA_GLSL_VERSION_OVERRIDE", "330", "WINEHUA_STEAM_PREVIOUS_GLSL_VERSION" },
 };
+
+constexpr std::string_view directEnvPrefix = "WINEHUA_BEFORE_FRESH_VENUS_";
+
+void ApplyFreshVenusEnvironment(Request& request, const std::vector<std::string>& overrides) {
+    for (const auto& value : overrides) {
+        const auto separator = value.find('=');
+        const auto key = value.substr(0, separator + 1);
+        auto& env = request.env;
+        const auto original = std::find_if(env.rbegin(), env.rend(), [&](const auto& line) {
+            return line.rfind(key, 0) == 0;
+        });
+        if (original != env.rend() && *original == value) continue;
+        // Preserve empty values and absent values separately. Wine's following
+        // CreateProcess request carries this Unix environment through launchers.
+        const std::string saved = original == env.rend() ? "0" : "1" + original->substr(separator + 1);
+        UpsertEnvLine(env, std::string(directEnvPrefix) + key + saved);
+        UpsertEnvLine(env, value);
+    }
+}
+
+bool RestoreDirectEnvironment(Request& request) {
+    if (ImageEnvironment(request, "WINEHUA_BEFORE_FRESH_VENUS_WINEHUA_VULKAN_BACKEND") != "1direct" ||
+        ImageEnvironment(request, "WINEHUA_VULKAN_BACKEND") != "venus")
+        return false;
+    // CEF is part of Steam's client UI. Retain the client's graphics route
+    // for its subprocesses so its dialogs and renderer share that contract.
+    if (ProcessImageName(ProcessPath(request)) == "steamwebhelper.exe")
+        return false;
+
+    auto& env = request.env;
+    std::vector<std::string> saved;
+    for (const auto& line : env)
+        if (line.rfind(directEnvPrefix, 0) == 0) saved.push_back(line);
+    for (const auto& line : saved) {
+        const auto separator = line.find('=');
+        RemoveEnvLine(env, line.substr(0, separator));
+        if (separator == std::string::npos || separator <= directEnvPrefix.size()) continue;
+        const auto key = line.substr(directEnvPrefix.size(), separator - directEnvPrefix.size());
+        const auto value = line.substr(separator + 1);
+        if (value == "0")
+            RemoveEnvLine(env, key);
+        else if (!value.empty() && value.front() == '1')
+            UpsertEnvLine(env, key + '=' + value.substr(1));
+    }
+    return true;
+}
 
 std::string CanonicalPath(const std::string& path) {
     if (path.empty() || path.front() != '/') return {};
@@ -52,10 +99,7 @@ bool SteamGameOpenGL33Enabled(const Request& request) {
     const std::string image = CanonicalPath(WineImageNativePath(request));
     const auto slash = image.find_last_of('/');
     if (slash == std::string::npos) return false;
-    std::string name = image.substr(slash + 1);
-    std::transform(name.begin(), name.end(), name.begin(), [](char c) {
-        return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
-    });
+    const auto name = ProcessImageName(image);
     if (name.size() < 4 || name.compare(name.size() - 4, 4, ".exe") ||
         name == "steam.exe" || name == "steamwebhelper.exe") return false;
     // Prefer the closest owner, including games that have opted out.
@@ -98,11 +142,12 @@ bool ApplySteamGameOpenGLSetting(Request& request) {
     return true;
 }
 
-FreshWineGraphics ConfigureFreshWineGraphics(Request& request, bool fresh,
-                                             const std::string& binDir) {
+FreshWineGraphics ConfigureFreshWineGraphics(Request& request, bool fresh, bool createIpc) {
+    if (!fresh && createIpc && RestoreDirectEnvironment(request))
+        return FreshWineGraphics::DirectRestored;
     if (!fresh || ImageEnvironment(request, "WINEHUA_VULKAN_BACKEND") != "direct")
         return FreshWineGraphics::Unchanged;
-    const std::string icd = binDir + "/guest_vulkan/share/vulkan/icd.d/venus_icd."
+    const std::string icd = request.bin + "/guest_vulkan/share/vulkan/icd.d/venus_icd."
         WINE_WINE_ARCH ".json";
     if (access(icd.c_str(), R_OK) != 0) return FreshWineGraphics::MissingRuntime;
     // Opt-in A/B for the validated legacy DXVK range-publication contract.
@@ -117,10 +162,10 @@ FreshWineGraphics ConfigureFreshWineGraphics(Request& request, bool fresh,
     // counters. LAB observation profiles may otherwise rebuild that route.
     const bool ringPerf =
         ImageEnvironment(request, "WINEHUA_FRESH_VENUS_PERF_SUMMARY") == "1";
-    auto environment = request.env;
+    std::vector<std::string> environment;
     // Start NCP has a clean low address space but no verified native Vulkan
     // driver/producer IPC. Keep GPU work in the existing renderer process.
-    AppendVulkanRuntimeEnv(environment, binDir);
+    AppendVulkanRuntimeEnv(environment, request.bin);
     std::vector<std::string> venus;
     if (winehua::BuildVenusGuestGraphicsEnvironment(
             winehua::ParseD3dBackend(ImageEnvironment(request, "WINEHUA_D3D_BACKEND")), &venus))
@@ -132,7 +177,7 @@ FreshWineGraphics ConfigureFreshWineGraphics(Request& request, bool fresh,
                                       : "VN_WINEHUA_PERF_SUMMARY=0");
     UpsertEnvLine(environment, "WINEHUA_PRESENT_BACKEND=venus_broker_present");
     UpsertEnvLine(environment, "WINEHUA_VULKAN_PRESENT=1");
-    request.env = std::move(environment);
+    ApplyFreshVenusEnvironment(request, environment);
     return FreshWineGraphics::Venus;
 }
 }

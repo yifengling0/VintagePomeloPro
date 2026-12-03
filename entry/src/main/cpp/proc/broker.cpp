@@ -121,7 +121,10 @@ static void LaunchJob(BrokerJob& job) {
         OH_LOG_INFO(LOG_APP, "[Broker] Steam game OpenGL 3.3 override image=%{public}s",
                     winehua::spawn::ProcessPath(request).c_str());
     const bool freshImage = winehua::spawn::RequiresFreshWineProcess(request);
-    const auto freshGraphics = winehua::spawn::ConfigureFreshWineGraphics(request, freshImage, request.bin);
+    const bool direct = !freshImage && winehua::spawn::EnvFlag(request, "WINEHUA_DIRECT_NCP",
+        gDirectNcpSessionDefault.load(std::memory_order_acquire));
+    const auto freshGraphics = winehua::spawn::ConfigureFreshWineGraphics(request, freshImage,
+        direct && !PhoneAdapter_IsPhoneMode());
     if (freshGraphics == winehua::spawn::FreshWineGraphics::MissingRuntime) {
         OH_LOG_ERROR(LOG_APP, "[PROC-IMAGE] clean process requires packaged Venus runtime");
         Reply(job.conn, -1, -ENOENT); return;
@@ -131,6 +134,9 @@ static void LaunchJob(BrokerJob& job) {
             winehua::spawn::ImageEnvironment(request, "WINEHUA_VK_PRECISE_MAP").c_str(),
             winehua::spawn::ImageEnvironment(request, "DXVK_WINEHUA_FLUSH_DYNAMIC_MAPPED").c_str(),
             winehua::spawn::ImageEnvironment(request, "VN_WINEHUA_PERF_SUMMARY").c_str());
+    if (freshGraphics == winehua::spawn::FreshWineGraphics::DirectRestored)
+        OH_LOG_INFO(LOG_APP, "[PROC-IMAGE] Create/IPC child restored Direct Vulkan image=%{public}s",
+                    winehua::spawn::ProcessPath(request).c_str());
     // Verify the final parameter budget before creating audio resources or a child.
     std::string entry;
     if (!winehua::spawn::EncodeEntry(request, entry)) {
@@ -154,8 +160,6 @@ static void LaunchJob(BrokerJob& job) {
     NativeChildProcess_Args args{};
     args.entryParams = entry.data(); args.fdList.head = request.names.empty() ? nullptr : nodes;
     NativeChildProcess_Options options{}; options.isolationMode = NCP_ISOLATION_MODE_NORMAL;
-    const bool direct = !freshImage && winehua::spawn::EnvFlag(request, "WINEHUA_DIRECT_NCP",
-        gDirectNcpSessionDefault.load(std::memory_order_acquire));
     if (freshImage)
         OH_LOG_INFO(LOG_APP, "[PROC-IMAGE] preferred PE32 range occupied; fresh native process exe=%{public}s",
                     winehua::spawn::ProcessPath(request).c_str());
