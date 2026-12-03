@@ -449,6 +449,10 @@
       {
         "path": "patches/wine/0101-wayland-keep-physical-pointer-enter-coordinates.patch",
         "sha256": "8e11044a46abbafa5abae79f1e60e3bae6244702975cbeaae3625f51f8b42289"
+      },
+      {
+        "path": "patches/wine/0102-ntdll-direct-arm64ec-steam-overlay.patch",
+        "sha256": "e4fe5879aec9f7532e35261f23b407bc854c9ba5e45d9a944f1d9f6c936b5678"
       }
     ],
     "virglrenderer": [
