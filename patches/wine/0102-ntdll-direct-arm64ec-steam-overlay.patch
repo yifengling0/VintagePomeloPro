@@ -1,0 +1,26 @@
+diff --git a/dlls/ntdll/unix/loadorder.c b/dlls/ntdll/unix/loadorder.c
+--- a/dlls/ntdll/unix/loadorder.c
++++ b/dlls/ntdll/unix/loadorder.c
+@@ -500,6 +500,22 @@ enum loadorder get_load_order( const UNICODE_STRING *nt_name )
+         goto done;
+     }
+ 
++#if defined(__OHOS__) && defined(__aarch64__)
++    /* The AMD64 Steam overlay fails to attach reliably with the ARM64X
++     * D3D11 runtime on the Direct path. Honour explicit load orders above. */
++    if (is_arm64ec() && !wcsicmp( basename, u"gameoverlayrenderer64" ))
++    {
++        const char *backend = getenv( "WINEHUA_D3D_BACKEND" );
++        const char *vulkan = getenv( "WINEHUA_VULKAN_BACKEND" );
++        if (backend && !strcmp( backend, "dxvk_legacy" ) && vulkan && !strcmp( vulkan, "direct" ))
++        {
++            WARN( "Skipping AMD64 Steam overlay with Direct ARM64X DXVK D3D11\n" );
++            ret = LO_DISABLED;
++            goto done;
++        }
++    }
++#endif
++
+     /* and last the hard-coded default */
+     ret = LO_DEFAULT;
+     TRACE( "got hardcoded %s for %s\n", debugstr_loadorder(ret), debugstr_us(nt_name) );
