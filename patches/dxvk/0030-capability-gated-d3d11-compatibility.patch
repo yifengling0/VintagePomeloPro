@@ -1,0 +1,559 @@
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -1,3 +1,4 @@
++#include <cmath>
+ #include <cstdlib>
+ #include <cstring>
+ 
+@@ -580,6 +581,23 @@
+   }
+ 
+ 
++  static bool isSnorm16FloatBacking(VkFormat format) {
++    return format == VK_FORMAT_R32G32_SFLOAT || format == VK_FORMAT_R32G32B32A32_SFLOAT
++        || format == VK_FORMAT_R16G16_SFLOAT || format == VK_FORMAT_R16G16B16A16_SFLOAT;
++  }
++
++  static unsigned snorm16ComponentCount(DXGI_FORMAT format) {
++    if (format == DXGI_FORMAT_R16G16_SNORM) return 2;
++    if (format == DXGI_FORMAT_R16G16B16A16_SNORM) return 4;
++    return 0;
++  }
++
++  static float quantizeSnorm16(float component) {
++    if (std::isnan(component))
++      return 0.0f;
++    return std::nearbyint(std::max(-1.0f, std::min(component, 1.0f)) * 32767.0f) / 32767.0f;
++  }
++
+   void STDMETHODCALLTYPE D3D11DeviceContext::ClearRenderTargetView(
+           ID3D11RenderTargetView*           pRenderTargetView,
+     const FLOAT                             ColorRGBA[4]) {
+@@ -592,6 +610,13 @@
+     
+     auto view  = rtv->GetImageView();
+     auto color = ConvertColorValue(ColorRGBA, view->formatInfo());
++    if (isSnorm16FloatBacking(view->info().format)) {
++      D3D11_RENDER_TARGET_VIEW_DESC desc;
++      rtv->GetDesc(&desc);
++      for (unsigned c = 0; c < snorm16ComponentCount(desc.Format); ++c)
++        color.color.float32[c] = quantizeSnorm16(ColorRGBA[c]);
++    }
++
+     
+     EmitCs([
+       cClearValue = color,
+@@ -798,6 +823,13 @@
+     clearValue.color.float32[1] = Values[1];
+     clearValue.color.float32[2] = Values[2];
+     clearValue.color.float32[3] = Values[3];
++    if (imgView != nullptr && isSnorm16FloatBacking(imgView->info().format)) {
++      D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
++      uav->GetDesc(&desc);
++      for (unsigned c = 0; c < snorm16ComponentCount(desc.Format); ++c)
++        clearValue.color.float32[c] = quantizeSnorm16(Values[c]);
++    }
++
+     
+     if (uav->GetResourceType() == D3D11_RESOURCE_DIMENSION_BUFFER) {
+       EmitCs([
+@@ -3943,7 +3975,74 @@
+     bool dstIsImage = pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;
+     bool srcIsImage = pSrcTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;
+ 
+-    if (dstIsImage && srcIsImage) {
++    const auto srcSnorm = pSrcTexture->GetSnorm16BackingComponents();
++    const auto dstSnorm = pDstTexture->GetSnorm16BackingComponents();
++    if (srcSnorm != dstSnorm) {
++      if (srcFormatInfo->blockSize != VkExtent3D{1, 1, 1}
++       || dstFormatInfo->blockSize != VkExtent3D{1, 1, 1}
++       || SrcExtent.depth != 1 || pDstLayers->layerCount != pSrcLayers->layerCount) {
++        Logger::err("DXVK: unsupported SNORM16 block copy");
++        return;
++      }
++      const uint32_t components = srcSnorm ? srcSnorm : dstSnorm;
++      for (uint32_t i = 0; i < pDstLayers->layerCount; ++i) {
++        auto src = *pSrcLayers, dst = *pDstLayers;
++        src.baseArrayLayer += i;
++        dst.baseArrayLayer += i;
++        src.layerCount = dst.layerCount = 1;
++        auto srcId = D3D11CalcSubresource(src.mipLevel, src.baseArrayLayer, pSrcTexture->Desc()->MipLevels);
++        auto dstId = D3D11CalcSubresource(dst.mipLevel, dst.baseArrayLayer, pDstTexture->Desc()->MipLevels);
++        EmitCs([parent = m_parent, device = m_device, components, pack = bool(srcSnorm),
++                src, dst, extent = SrcExtent, srcPos = SrcOffset, dstPos = DstOffset,
++                srcImage = pSrcTexture->GetImage(), dstImage = pDstTexture->GetImage(),
++                srcBuffer = pSrcTexture->GetMappedBuffer(srcId), dstBuffer = pDstTexture->GetMappedBuffer(dstId),
++                srcLayout = pSrcTexture->GetSubresourceLayout(src.aspectMask, srcId),
++                dstLayout = pDstTexture->GetSubresourceLayout(dst.aspectMask, dstId)](DxvkContext* ctx) {
++          static const bool reported = (Logger::info("DXVK: SNORM16 mixed backing copy"), true);
++          (void)reported;
++          const size_t packedPixel = components * sizeof(int16_t);
++          const size_t inputRow = size_t(extent.width) * (pack ? components * sizeof(float) : packedPixel);
++          DxvkBufferCreateInfo info = {};
++          info.size = inputRow * extent.height;
++          info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++          info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
++          info.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
++          auto input = device->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
++          if (srcImage.ptr()) {
++            ctx->copyImageToBuffer(input, 0, 0, 0, srcImage, src, srcPos, extent);
++          } else {
++            for (uint32_t y = 0; y < extent.height; ++y)
++              ctx->copyBuffer(input, y * inputRow, srcBuffer,
++                srcLayout.Offset + (srcPos.y + y) * srcLayout.RowPitch + srcPos.x * packedPixel, inputRow);
++          }
++          parent->FlushInitContext();
++          ctx->flushCommandList();
++          device->waitForResource(input, DxvkAccess::Write);
++          auto bytes = input->getSliceHandle();
++          D3D11CpuImage converted;
++          if (!bytes.mapPtr || input->invalidateMappedSlice(bytes) != VK_SUCCESS
++           || !ConvertD3D11Snorm16(components, pack, extent, bytes.mapPtr, inputRow, converted))
++            throw DxvkError("DXVK: SNORM16 transfer conversion failed");
++          info.size = converted.data.size();
++          info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
++          info.access = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_WRITE_BIT;
++          auto output = device->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
++          auto upload = output->getSliceHandle();
++          if (!upload.mapPtr)
++            throw DxvkError("DXVK: SNORM16 upload mapping failed");
++          std::memcpy(upload.mapPtr, converted.data.data(), converted.data.size());
++          if (ctx->flushMappedBuffer(output, upload) != VK_SUCCESS)
++            throw DxvkError("DXVK: SNORM16 upload flush failed");
++          if (dstImage.ptr()) {
++            ctx->copyBufferToImage(dstImage, dst, dstPos, extent, output, 0, 0, 0);
++          } else {
++            for (uint32_t y = 0; y < extent.height; ++y)
++              ctx->copyBuffer(dstBuffer, dstLayout.Offset + (dstPos.y + y) * dstLayout.RowPitch + dstPos.x * packedPixel,
++                output, y * converted.rowPitch, converted.rowPitch);
++          }
++        });
++      }
++    } else if (dstIsImage && srcIsImage) {
+       EmitCs([
+         cDstImage  = pDstTexture->GetImage(),
+         cSrcImage  = pSrcTexture->GetImage(),
+@@ -4276,6 +4375,19 @@
+       winehuaTraceRgbaAlpha("update-src", pSrcData,
+         extent.width, extent.height, SrcRowPitch,
+         uint32_t(packedFormat), DstSubresource, subresource.arrayLayer);
++    if (auto components = pDstTexture->GetSnorm16BackingComponents()) {
++      D3D11CpuImage converted;
++      if (!ConvertD3D11Snorm16(components, false, extent, pSrcData, SrcRowPitch, converted)) {
++        Logger::err("DXVK: invalid SNORM16 subresource update");
++        return;
++      }
++      static const bool reported = (Logger::info("DXVK: SNORM16 subresource update"), true);
++      (void)reported;
++      auto staging = AllocStagingBuffer(converted.data.size());
++      std::memcpy(staging.mapPtr(0), converted.data.data(), converted.data.size());
++      UpdateImage(pDstTexture, &subresource, offset, extent, std::move(staging));
++      return;
++    }
+     if (snormRtEmulated || bcEmulated) {
+       D3D11CpuImage converted;
+       const bool convertedOk = snormRtEmulated
+--- a/src/d3d11/d3d11_format_convert.cpp
++++ b/src/d3d11/d3d11_format_convert.cpp
+@@ -1,4 +1,5 @@
+ #include <algorithm>
++#include <cmath>
+ #include <cstdint>
+ #include <cstring>
+ #include <limits>
+@@ -41,6 +42,46 @@
+       return uint16_t(sign | (uint16_t(exponent) << 10) | uint16_t(mantissa >> 13));
+     }
+ 
++  }
++
++  bool ConvertD3D11Snorm16(
++          uint32_t                 components,
++          bool                     pack,
++          VkExtent3D               extent,
++    const void*                    source,
++          VkDeviceSize             sourceRowPitch,
++          D3D11CpuImage&           result) {
++    // The device fallback is restricted to a single-sample 2D image.
++    if (!source || (components != 2 && components != 4) || extent.depth != 1)
++      return false;
++    const size_t count = size_t(extent.width) * components;
++    const size_t srcRow = count * (pack ? sizeof(float) : sizeof(int16_t));
++    const size_t dstRow = count * (pack ? sizeof(int16_t) : sizeof(float));
++    if (!sourceRowPitch) sourceRowPitch = srcRow;
++    if (sourceRowPitch < srcRow || !dstRow || extent.height > SIZE_MAX / dstRow)
++      return false;
++    result.rowPitch = dstRow;
++    result.slicePitch = dstRow * extent.height;
++    result.data.resize(result.slicePitch);
++    for (uint32_t y = 0; y < extent.height; ++y) {
++      const auto* src = static_cast<const uint8_t*>(source) + sourceRowPitch * y;
++      auto* dst = result.data.data() + dstRow * y;
++      for (size_t x = 0; x < count; ++x) {
++        float f;
++        int16_t n;
++        if (pack) {
++          std::memcpy(&f, src + x * sizeof(f), sizeof(f));
++          f = std::isnan(f) ? 0.0f : std::clamp(f, -1.0f, 1.0f);
++          n = int16_t(std::nearbyint(f * 32767.0f));
++          std::memcpy(dst + x * sizeof(n), &n, sizeof(n));
++        } else {
++          std::memcpy(&n, src + x * sizeof(n), sizeof(n));
++          f = std::max(-1.0f, float(n) / 32767.0f);
++          std::memcpy(dst + x * sizeof(f), &f, sizeof(f));
++        }
++      }
++    }
++    return true;
+   }
+ 
+   bool ConvertD3D11Rgba8SnormToRgba16Float(
+--- a/src/d3d11/d3d11_format_convert.h
++++ b/src/d3d11/d3d11_format_convert.h
+@@ -11,6 +11,14 @@
+     VkDeviceSize rowPitch = 0;
+     VkDeviceSize slicePitch = 0;
+   };
++
++  bool ConvertD3D11Snorm16(
++          uint32_t                 components,
++          bool                     pack,
++          VkExtent3D               extent,
++    const void*                    source,
++          VkDeviceSize             sourceRowPitch,
++          D3D11CpuImage&           result);
+ 
+   /**
+    * Converts the D3D-visible R8G8B8A8_SNORM byte layout to the
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -193,7 +193,16 @@
+             const bool bcEmulated = formatInfo->flags.test(DxvkFormatFlag::BlockCompressed)
+                                  && !image->formatInfo()->flags.test(DxvkFormatFlag::BlockCompressed);
+             const bool snormRtEmulated = pTexture->IsRgba8SnormRtEmulated();
+-            if (snormRtEmulated) {
++            const auto snorm16 = pTexture->GetSnorm16BackingComponents();
++            if (snorm16) {
++              if (!ConvertD3D11Snorm16(snorm16, false, mipLevelExtent, uploadData, uploadRowPitch, converted))
++                throw DxvkError("DXVK: invalid SNORM16 initial data");
++              static const bool reported = (Logger::info("DXVK: SNORM16 initial upload"), true);
++              (void)reported;
++              uploadData = converted.data.data();
++              uploadRowPitch = converted.rowPitch;
++              uploadSlicePitch = converted.slicePitch;
++            } else if (snormRtEmulated) {
+               if (!ConvertD3D11Rgba8SnormToRgba16Float(
+                     mipLevelExtent, uploadData, uploadRowPitch, uploadSlicePitch,
+                     converted))
+@@ -212,7 +221,7 @@
+             }
+ 
+             m_transferCommands += 1;
+-            m_transferMemory   += (snormRtEmulated || bcEmulated)
++            m_transferMemory   += (snorm16 || snormRtEmulated || bcEmulated)
+                                 ? converted.data.size()
+                                 : pTexture->GetSubresourceLayout(formatInfo->aspectMask, id).Size;
+             
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -9,6 +9,14 @@
+ #include "../util/util_shared_res.h"
+ 
+ namespace dxvk {
++
++  static VkFormat snorm16FloatBacking(DXGI_FORMAT format) {
++    switch (format) {
++      case DXGI_FORMAT_R16G16_SNORM:       return VK_FORMAT_R32G32_SFLOAT;
++      case DXGI_FORMAT_R16G16B16A16_SNORM: return VK_FORMAT_R32G32B32A32_SFLOAT;
++      default:                             return VK_FORMAT_UNDEFINED;
++    }
++  }
+ 
+   static bool winehuaFormatTraceEnabled() {
+     static const bool enabled = [] {
+@@ -405,6 +413,28 @@
+       }
+     }
+ 
++    const VkFormat floatBacking = snorm16FloatBacking(m_desc.Format);
++    if (!imageSupported
++     && floatBacking != VK_FORMAT_UNDEFINED
++     && m_dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D
++     && m_desc.BindFlags == (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS)
++     && m_desc.Usage == D3D11_USAGE_DEFAULT && !m_desc.CPUAccessFlags && !m_desc.MiscFlags
++     && m_desc.SampleDesc.Count == 1 && !vkImage && !imageInfo.shared) {
++      auto backing = imageInfo;
++      backing.format = floatBacking;
++      backing.tiling = VK_IMAGE_TILING_OPTIMAL;
++      backing.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++      backing.viewFormats = nullptr;
++      backing.viewFormatCount = 0;
++      imageSupported = CheckImageSupport(&backing, backing.tiling);
++      if (imageSupported) {
++        static std::atomic<bool> reported[2] {};
++        if (!reported[m_desc.Format == DXGI_FORMAT_R16G16B16A16_SNORM].exchange(true))
++          Logger::info(str::format("WineHuaFormat: SNORM target ", m_desc.Format, " uses Vulkan format ", floatBacking));
++        pDevice->GetDXVKDevice()->noteSnorm16FloatBacking();
++        imageInfo = backing;
++      }
++    }
+     if (!imageSupported) {
+       throw DxvkError(str::format(
+         "D3D11: Cannot create texture:",
+@@ -549,6 +579,10 @@
+   VkFormat D3D11CommonTexture::GetViewFormat(DXGI_FORMAT Format) const {
+     if (GetVirtualBcLayout())
+       return VK_FORMAT_R16G16B16A16_UNORM;
++    const VkFormat floatBacking = snorm16FloatBacking(Format);
++    if (floatBacking != VK_FORMAT_UNDEFINED && m_desc.Format == Format
++     && m_image.ptr() && m_image->info().format == floatBacking)
++      return floatBacking;
+     if (m_rgba8SnormRtEmulated && Format == DXGI_FORMAT_R8G8B8A8_SNORM)
+       return VK_FORMAT_R16G16B16A16_SFLOAT;
+ 
+@@ -579,6 +613,11 @@
+       return BindFlags == D3D11_BIND_SHADER_RESOURCE && Plane == 0
+           && bcFamily(Format) == bcFamily(m_desc.Format);
+     }
++
++    const VkFormat floatBacking = snorm16FloatBacking(m_desc.Format);
++    if (floatBacking != VK_FORMAT_UNDEFINED && imageInfo.format == floatBacking)
++      return Format == m_desc.Format && !Plane &&
++        CheckFormatFeatureSupport(imageInfo.format, GetImageFormatFeatures(BindFlags));
+ 
+     if (m_rgba8SnormRtEmulated)
+       return Format == DXGI_FORMAT_R8G8B8A8_SNORM && Plane == 0;
+--- a/src/d3d11/d3d11_texture.h
++++ b/src/d3d11/d3d11_texture.h
+@@ -258,6 +258,16 @@
+       return m_bgraUavEmulated;
+     }
+ 
++    uint32_t GetSnorm16BackingComponents() const {
++      if (!m_image.ptr())
++        return 0;
++      if (m_desc.Format == DXGI_FORMAT_R16G16_SNORM && m_image->info().format == VK_FORMAT_R32G32_SFLOAT)
++        return 2;
++      if (m_desc.Format == DXGI_FORMAT_R16G16B16A16_SNORM && m_image->info().format == VK_FORMAT_R32G32B32A32_SFLOAT)
++        return 4;
++      return 0;
++    }
++
+     bool IsRgba8SnormRtEmulated() const {
+       return m_rgba8SnormRtEmulated;
+     }
+--- a/src/d3d11/d3d11_view_uav.cpp
++++ b/src/d3d11/d3d11_view_uav.cpp
+@@ -57,7 +57,7 @@
+       auto formatInfo = pDevice->LookupFormat(pDesc->Format, texture->GetFormatMode());
+       
+       DxvkImageViewCreateInfo viewInfo;
+-      viewInfo.format  = formatInfo.Format;
++      viewInfo.format  = texture->GetViewFormat(pDesc->Format);
+       viewInfo.aspect  = formatInfo.Aspect;
+       viewInfo.swizzle = formatInfo.Swizzle;
+       viewInfo.usage   = VK_IMAGE_USAGE_STORAGE_BIT;
+--- a/src/dxbc/dxbc_options.cpp
++++ b/src/dxbc/dxbc_options.cpp
+@@ -114,7 +114,8 @@
+         floatControl.set(DxbcFloatControlFlag::PreserveNan64);
+ 
+       if (devInfo.khrShaderFloatControls.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE) {
+-        if (devInfo.khrShaderFloatControls.shaderDenormFlushToZeroFloat32)
++        if (devInfo.khrShaderFloatControls.shaderDenormFlushToZeroFloat32
++         && !device->needsNativeDenormWorkaround())
+           floatControl.set(DxbcFloatControlFlag::DenormFlushToZero32);
+         if (devInfo.khrShaderFloatControls.shaderDenormPreserveFloat64)
+           floatControl.set(DxbcFloatControlFlag::DenormPreserve64);
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -63,6 +63,7 @@
+   void DxvkContext::beginRecording(const Rc<DxvkCommandList>& cmdList) {
+     m_cmd = cmdList;
+     m_cmd->beginRecording();
++    m_winehuaRecordedGpuWork = false;
+ 
+     // Mark all resources as untracked
+     m_vbTracked.clear();
+@@ -2458,12 +2459,16 @@
+           uint32_t x,
+           uint32_t y,
+           uint32_t z) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     winehuaFlowTrace(str::format(
+       "dispatch request x=", x,
+       " y=", y,
+       " z=", z));
+ 
+     if (this->commitComputeState()) {
++      m_winehuaRecordedGpuWork = true;
+       this->commitComputeInitBarriers();
+ 
+       m_queryManager.beginQueries(m_cmd,
+@@ -2483,6 +2488,9 @@
+   
+   void DxvkContext::dispatchIndirect(
+           VkDeviceSize      offset) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     auto bufferSlice = m_state.id.argBuffer.getSliceHandle(
+       offset, sizeof(VkDispatchIndirectCommand));
+ 
+@@ -2490,6 +2498,7 @@
+       m_execBarriers.recordCommands(m_cmd);
+     
+     if (this->commitComputeState()) {
++      m_winehuaRecordedGpuWork = true;
+       this->commitComputeInitBarriers();
+ 
+       m_queryManager.beginQueries(m_cmd,
+@@ -2522,11 +2531,15 @@
+           uint32_t instanceCount,
+           uint32_t firstVertex,
+           uint32_t firstInstance) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     winehuaFlowTrace(str::format(
+       "draw request vertices=", vertexCount,
+       " instances=", instanceCount));
+ 
+     if (this->commitGraphicsState<false, false>()) {
++      m_winehuaRecordedGpuWork = true;
+       if (unlikely(winehuaDrawTraceEnabled() || winehuaCameraTraceEnabled()))
+         this->winehuaTraceDraw("draw", str::format(
+           "vertexCount=", vertexCount,
+@@ -2664,7 +2677,11 @@
+           VkDeviceSize      offset,
+           uint32_t          count,
+           uint32_t          stride) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     if (this->commitGraphicsState<false, true>()) {
++      m_winehuaRecordedGpuWork = true;
+       auto descriptor = m_state.id.argBuffer.getDescriptor();
+ 
+       if (unlikely(winehuaDrawTraceEnabled() || winehuaCameraTraceEnabled()))
+@@ -2691,7 +2708,11 @@
+           VkDeviceSize      countOffset,
+           uint32_t          maxCount,
+           uint32_t          stride) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     if (this->commitGraphicsState<false, true>()) {
++      m_winehuaRecordedGpuWork = true;
+       auto argDescriptor = m_state.id.argBuffer.getDescriptor();
+       auto cntDescriptor = m_state.id.cntBuffer.getDescriptor();
+ 
+@@ -2724,11 +2745,15 @@
+           uint32_t firstIndex,
+           uint32_t vertexOffset,
+           uint32_t firstInstance) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     winehuaFlowTrace(str::format(
+       "draw-indexed request indices=", indexCount,
+       " instances=", instanceCount));
+ 
+     if (this->commitGraphicsState<true, false>()) {
++      m_winehuaRecordedGpuWork = true;
+       if (unlikely(winehuaDrawTraceEnabled() || winehuaCameraTraceEnabled()))
+         this->winehuaTraceDraw("drawIndexed", str::format(
+           "indexCount=", indexCount,
+@@ -2754,7 +2779,11 @@
+           VkDeviceSize      offset,
+           uint32_t          count,
+           uint32_t          stride) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     if (this->commitGraphicsState<true, true>()) {
++      m_winehuaRecordedGpuWork = true;
+       auto descriptor = m_state.id.argBuffer.getDescriptor();
+ 
+       if (unlikely(winehuaDrawTraceEnabled() || winehuaCameraTraceEnabled()))
+@@ -2781,7 +2810,11 @@
+           VkDeviceSize      countOffset,
+           uint32_t          maxCount,
+           uint32_t          stride) {
++    if (unlikely(m_winehuaRecordedGpuWork && m_device->usesSingleGpuWork()))
++      this->flushCommandList();
++
+     if (this->commitGraphicsState<true, true>()) {
++      m_winehuaRecordedGpuWork = true;
+       auto argDescriptor = m_state.id.argBuffer.getDescriptor();
+       auto cntDescriptor = m_state.id.cntBuffer.getDescriptor();
+ 
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1208,6 +1208,7 @@
+     std::vector<WineHuaGraphicsResourceDump> m_winehuaLastGraphicsImages;
+     std::vector<WineHuaGraphicsBindingTrace> m_winehuaGraphicsBindings;
+ 
++    bool m_winehuaRecordedGpuWork = false;
+     uint64_t m_winehuaFrameId = 0;
+     uint64_t m_winehuaDumpBytes = 0;
+     uint64_t m_winehuaGeometryBytes = 0;
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -1,7 +1,23 @@
++#include <cstring>
++
+ #include "dxvk_device.h"
+ #include "dxvk_instance.h"
+ 
+ namespace dxvk {
++
++  bool DxvkDevice::needsNativeDenormWorkaround() const {
++    // Venus publishes a different physical device name. Use the device
++    // selected by Vulkan because launchers can carry an older environment.
++    return std::strcmp(properties().core.properties.deviceName, "Maleoon 935") == 0;
++  }
++
++  void DxvkDevice::noteSnorm16FloatBacking() {
++    // This driver can lose the device when the combined SNORM emulation
++    // workload shares a command list with other draws or compute dispatches.
++    if (needsNativeDenormWorkaround() && !m_singleGpuWork.exchange(true, std::memory_order_relaxed))
++      Logger::info("WineHua: single draw or dispatch per command list enabled for SNORM float backing");
++  }
++
+   
+   DxvkDevice::DxvkDevice(
+     const Rc<DxvkInstance>&         instance,
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include <atomic>
+ 
+ #include "dxvk_adapter.h"
+ #include "dxvk_buffer.h"
+@@ -143,6 +145,13 @@
+       return m_instance;
+     }
+ 
++    bool needsNativeDenormWorkaround() const;
++    void noteSnorm16FloatBacking();
++
++    bool usesSingleGpuWork() const {
++      return m_singleGpuWork.load(std::memory_order_relaxed);
++    }
++
+     /**
+      * \brief The adapter
+      * 
+@@ -498,6 +507,7 @@
+ 
+     DxvkDeviceFeatures          m_features;
+     DxvkDeviceInfo              m_properties;
++    std::atomic<bool>           m_singleGpuWork { false };
+     
+     DxvkDevicePerfHints         m_perfHints;
+     DxvkObjects                 m_objects;

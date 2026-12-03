@@ -5,16 +5,16 @@
       "commit": "5dff1d7b3dc3c2cd7f51356b99213bcc427b1af9",
       "sourceSha256": "5d51aa800baffd4c13d74aa7ccb816b8ad37cf0d68b84ffa4953d3d60124df52",
       "files": {
-        "arm64x/d3d11.dll": "28f052a940d3e6d9dd1dbdc559458482a755df8fd0fa7d5624928d17226f9634",
-        "arm64x/dxgi.dll": "f822472164236fc9c0ed43bc59c2f2b47f24be4aa064bf1b3b036e68c46a8e29",
-        "x64/d3d11.dll": "28f052a940d3e6d9dd1dbdc559458482a755df8fd0fa7d5624928d17226f9634",
-        "x64/dxgi.dll": "f822472164236fc9c0ed43bc59c2f2b47f24be4aa064bf1b3b036e68c46a8e29",
-        "x86/d3d10.dll": "fdc8e1972b276420a06707398600a722155cde96016fcf75743ac5381419f2ed",
-        "x86/d3d10_1.dll": "16dc92f1ae862a9cb912a75e21b9b8f6cddaf693c7f89d07b42bed93693dba7e",
-        "x86/d3d10core.dll": "20222943401ba558776a8226c23c6f408e1440daf46c51e02bbe87edcfc01d82",
-        "x86/d3d11.dll": "f0b43a365abe55e4bd0bf7785dcd05311c1223caebfa12588ed7ae9e0e7e2a1e",
-        "x86/dxgi.dll": "490ffd0a289063bb83abb0a995da385ae73c967ca4c4336764477760196a29d5",
-        "x86/d3d9.dll": "e878a2744da4733f2272760718d2d3a619f3387729afe099b629ab9ec3b22e54"
+        "arm64x/d3d11.dll": "7a6e8e8c7b84bf7c38f1f68f3f0bd7388511f20cf8a41030713285b297ca1e9c",
+        "arm64x/dxgi.dll": "8489b17ca792a9373c60e3aeca8e4d6bb7b6d69db07ec116623922b0647af3f6",
+        "x64/d3d11.dll": "7a6e8e8c7b84bf7c38f1f68f3f0bd7388511f20cf8a41030713285b297ca1e9c",
+        "x64/dxgi.dll": "8489b17ca792a9373c60e3aeca8e4d6bb7b6d69db07ec116623922b0647af3f6",
+        "x86/d3d10.dll": "c446bf778fb3d48041ba40e640dbfff260780ea00b623195fe8b76c3610d89be",
+        "x86/d3d10_1.dll": "5c78d098bbe0314c79a867130b3fb5818f889fa6e1bec80671004b6071a6e3f0",
+        "x86/d3d10core.dll": "4b7986fc166d4220564464a888c7a9d3a7940011943420ada9c62189f98cbf97",
+        "x86/d3d11.dll": "9a30fbb08e7e4d6b3235972640be1f9a875bab47a2d8ac141deec55eb537eb2c",
+        "x86/dxgi.dll": "7af66ef13030df9ab1c7353577dcffd14e01a370e87b0661cb99e969458959bf",
+        "x86/d3d9.dll": "018075191390d51b16a80299336714b13b40605861ef455f872443401397ec33"
       },
       "patches": [
         {
@@ -132,9 +132,13 @@
         {
           "path": "patches/dxvk/0029-share-bc-filter-taps.patch",
           "sha256": "1b460db09479140e7f0e9c23189c1d1439395271c562e653a9528882ae3c8151"
+        },
+        {
+          "path": "patches/dxvk/0030-capability-gated-d3d11-compatibility.patch",
+          "sha256": "652371e522207724b64dbd71534d514c398f21a3c6f9e58db84382659c82c02f"
         }
       ],
-      "patchedSourceSha256": "595b3970887b0c8f077966459d156793953ef526ffffc71f93ffd315314ac7f7",
+      "patchedSourceSha256": "e332d08486211da33a32ebee53a3dc474392bc98b322b6cc4d25709932e86ef8",
       "qualification": "host-validated-device-pending",
       "experimentalD3D9Qualification": "opt-in only; programmable/fixed-function and four-format three-mip uploads sampled correctly; EVENT fallback and mip/backing fixes reach real Heaven ship/dragon scenes without observed invalid-call/CS errors; full benchmark, product routing, SWVP/vertex blend and long-session correctness pending",
       "backbufferQualification": "Mini PAL4 windowed DISCARD/one-backbuffer verified with rebuilt PE32 DLL and no configuration override; title/load/menu/resume/original-entry re-entry sampled; other games/fullscreen/long-session pending",
