@@ -20,14 +20,19 @@ export struct WineEngineBlockingOverlay {
   @State private elapsedSec: number = 0;
   @State private launch: DeckLaunchFeedback | null = DeckLaunchFeedbackService.getInstance().snapshot();
   @State private progressSweep: number = 0;
+  @State private maxStage: number = 0;
   @StorageLink('hmosdeck.motion') private motion: boolean = true;
   private launchListener: DeckLaunchFeedbackListener | null = null;
   private listener: EngineStateListener | null = null;
   private phaseTicker: number = -1;
   private sweepTimer: number = -1;
+  private sweepRunning: boolean = false;
 
   aboutToAppear(): void {
-    this.launchListener = (feedback: DeckLaunchFeedback | null): void => { this.launch = feedback; };
+    this.launchListener = (feedback: DeckLaunchFeedback | null): void => {
+      this.launch = feedback;
+      this.updateStageProgress();
+    };
     DeckLaunchFeedbackService.getInstance().subscribe(this.launchListener);
     this.listener = (state: EngineState, message: string): void => {
       this.state = state;
@@ -55,6 +60,7 @@ export struct WineEngineBlockingOverlay {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
     }
+    this.sweepRunning = false;
     if (this.listener) WineEngineService.getInstance().unsubscribe(this.listener);
   }
 
@@ -62,22 +68,57 @@ export struct WineEngineBlockingOverlay {
     return this.state === EngineState.PREPARING || this.state === EngineState.SWITCHING;
   }
 
-  private stageIndex(): number {
-    if (!this.isBusy() && this.launch) return 2;
-    const text = (this.phaseText + ' ' + this.message).toLowerCase();
-    if (text.includes('窗口') || text.includes('window') || text.includes('wayland') || text.includes('显示')) return 2;
-    if (text.includes('初始化') || text.includes('环境') || text.includes('prefix') || text.includes('wine')) return 1;
+  private rawStageIndex(): number {
+    if (this.state === EngineState.READY && this.launch !== null) return 2;
+    const phase = this.phaseText;
+    if (phase.includes('启动桌面') || phase.includes('就绪')) return 2;
+    if (phase.includes('Wine 服务') || phase.includes('初始化 Wine 环境')) return 1;
+    if (phase.includes('准备运行组件') || phase.includes('准备图形栈')) return 0;
+    const msg = this.message;
+    if (msg.includes('窗口') || msg.includes('启动桌面') || msg.includes('就绪')) return 2;
+    if (msg.includes('初始化 Wine 环境') || msg.includes('启动 Wine 服务')) return 1;
     return 0;
   }
 
-  private startSweep(): void {
+  private updateStageProgress(): void {
+    const active = (this.isBusy() || this.launch !== null) && this.state !== EngineState.ERROR;
+    if (!active) {
+      this.maxStage = 0;
+      this.stopSweep();
+      return;
+    }
+    const next = this.rawStageIndex();
+    if (next > this.maxStage) {
+      this.maxStage = next;
+    }
+    this.ensureSweep();
+  }
+
+  private stageIndex(): number {
+    return this.maxStage;
+  }
+
+  private stopSweep(): void {
     if (this.sweepTimer >= 0) clearTimeout(this.sweepTimer);
     this.sweepTimer = -1;
+    if (this.sweepRunning) {
+      this.sweepRunning = false;
+      this.getUIContext().animateTo({ duration: 0 }, (): void => { this.progressSweep = 0; });
+    }
+  }
+
+  private ensureSweep(): void {
+    if (!this.motion) {
+      this.stopSweep();
+      return;
+    }
+    if (this.sweepRunning || this.sweepTimer >= 0) return;
     this.getUIContext().animateTo({ duration: 0 }, (): void => { this.progressSweep = 0; });
-    if (!this.motion || (!this.isBusy() && !this.launch) || this.state === EngineState.ERROR) return;
     this.sweepTimer = setTimeout((): void => {
       this.sweepTimer = -1;
-      if (!this.motion || this.state === EngineState.ERROR) return;
+      const active = (this.isBusy() || this.launch !== null) && this.state !== EngineState.ERROR;
+      if (!this.motion || !active) return;
+      this.sweepRunning = true;
       this.getUIContext().animateTo({ duration: 2000, iterations: -1, curve: Curve.EaseInOut },
         (): void => { this.progressSweep = 1; });
     }, 40);
@@ -92,7 +133,7 @@ export struct WineEngineBlockingOverlay {
       clearInterval(this.phaseTicker);
       this.phaseTicker = -1;
     }
-    this.startSweep();
+    this.updateStageProgress();
   }
 
   private title(): string {
