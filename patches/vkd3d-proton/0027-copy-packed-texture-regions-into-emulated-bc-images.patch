@@ -1,0 +1,237 @@
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -6378,6 +6378,145 @@
+     return true;
+ }
+ 
++static void vpp_copy_buffer_to_texture(struct d3d12_command_list *list, VkBuffer source,
++        struct d3d12_resource *dst_resource, const VkBufferImageCopy2KHR *copy)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    VkCopyBufferToImageInfo2KHR copy_info;
++    bool writes_full_subresource;
++    VkImageLayout vk_layout;
++
++    vk_layout = d3d12_resource_pick_layout(dst_resource, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++
++    writes_full_subresource = d3d12_image_copy_writes_full_subresource(dst_resource,
++            &copy->imageExtent, &copy->imageSubresource);
++
++    d3d12_command_list_track_resource_usage(list, dst_resource, !writes_full_subresource);
++
++    d3d12_command_list_transition_image_layout(list, dst_resource->res.vk_image,
++            &copy->imageSubresource, VK_PIPELINE_STAGE_TRANSFER_BIT,
++            0, writes_full_subresource ? VK_IMAGE_LAYOUT_UNDEFINED : dst_resource->common_layout,
++            VK_PIPELINE_STAGE_TRANSFER_BIT,
++            VK_ACCESS_TRANSFER_WRITE_BIT, vk_layout);
++
++    copy_info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2_KHR;
++    copy_info.pNext = NULL;
++    copy_info.srcBuffer = source;
++    copy_info.dstImage = dst_resource->res.vk_image;
++    copy_info.dstImageLayout = vk_layout;
++    copy_info.regionCount = 1;
++    copy_info.pRegions = copy;
++
++    VK_CALL(vkCmdCopyBufferToImage2KHR(list->vk_command_buffer, &copy_info));
++
++    d3d12_command_list_transition_image_layout(list, dst_resource->res.vk_image,
++            &copy->imageSubresource, VK_PIPELINE_STAGE_TRANSFER_BIT,
++            VK_ACCESS_TRANSFER_WRITE_BIT, vk_layout, VK_PIPELINE_STAGE_TRANSFER_BIT,
++            0, dst_resource->common_layout);
++}
++
++static bool vpp_packed_bc_pair(DXGI_FORMAT packed, DXGI_FORMAT bc)
++{
++    switch (bc)
++    {
++        case DXGI_FORMAT_BC1_UNORM:
++        case DXGI_FORMAT_BC1_UNORM_SRGB:
++        case DXGI_FORMAT_BC4_UNORM:
++        case DXGI_FORMAT_BC4_SNORM:
++            return packed == DXGI_FORMAT_R32G32_UINT || packed == DXGI_FORMAT_R32G32_SINT
++                    || packed == DXGI_FORMAT_R16G16B16A16_UINT || packed == DXGI_FORMAT_R16G16B16A16_SINT;
++
++        case DXGI_FORMAT_BC2_UNORM:
++        case DXGI_FORMAT_BC2_UNORM_SRGB:
++        case DXGI_FORMAT_BC3_UNORM:
++        case DXGI_FORMAT_BC3_UNORM_SRGB:
++        case DXGI_FORMAT_BC5_UNORM:
++        case DXGI_FORMAT_BC5_SNORM:
++            return packed == DXGI_FORMAT_R32G32B32A32_UINT || packed == DXGI_FORMAT_R32G32B32A32_SINT;
++
++        default:
++            return false;
++    }
++}
++
++/* A packed source texel holds the bytes of one logical 4x4 destination block.
++ * Stage only the requested box. Destination coordinates are already in pixels. */
++static bool vpp_copy_packed_bc_region(struct d3d12_command_list *list,
++        struct d3d12_resource *src, unsigned int src_subresource, const D3D12_BOX *box,
++        struct d3d12_resource *dst, unsigned int dst_subresource, UINT x, UINT y, UINT z)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    VkBufferImageCopy2KHR read = {VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2_KHR};
++    VkBufferImageCopy2KHR write = {VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2_KHR};
++    VkCopyImageToBufferInfo2KHR info = {VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2_KHR};
++    const VkPhysicalDeviceLimits *limits = &list->device->device_info.properties2.properties.limits;
++    struct vkd3d_scratch_allocation packed, decoded;
++    struct vpp_bc_format bc;
++    VkExtent3D src_mip, dst_mip, blocks;
++    VkDeviceSize packed_size;
++
++    if (!vpp_packed_bc_pair(src->desc.Format, dst->desc.Format)
++            || !vpp_get_bc_format(dst->desc.Format, &bc)
++            || src->desc.Dimension != dst->desc.Dimension || src->desc.SampleDesc.Count != 1
++            || dst->desc.SampleDesc.Count != 1 || ((x | y) & 3)
++            || src_subresource >= d3d12_resource_get_sub_resource_count(src)
++            || dst_subresource >= d3d12_resource_get_sub_resource_count(dst))
++        return false;
++
++    vk_image_subresource_layers_from_d3d12(&read.imageSubresource, src->format, src_subresource,
++            src->desc.MipLevels, d3d12_resource_desc_get_layer_count(&src->desc));
++    vk_image_subresource_layers_from_d3d12(&write.imageSubresource, dst->format, dst_subresource,
++            dst->desc.MipLevels, d3d12_resource_desc_get_layer_count(&dst->desc));
++    vk_extent_3d_from_d3d12_miplevel(&src_mip, &src->desc, read.imageSubresource.mipLevel);
++    vk_extent_3d_from_d3d12_miplevel(&dst_mip, &dst->desc, write.imageSubresource.mipLevel);
++
++    blocks = src_mip;
++    if (box)
++    {
++        if (box->right > src_mip.width || box->bottom > src_mip.height || box->back > src_mip.depth)
++            return false;
++        read.imageOffset = (VkOffset3D){box->left, box->top, box->front};
++        blocks = (VkExtent3D){box->right - box->left, box->bottom - box->top, box->back - box->front};
++    }
++    if (x >= dst_mip.width || y >= dst_mip.height || z >= dst_mip.depth
++            || blocks.width > (dst_mip.width - x + 3) / 4 || blocks.height > (dst_mip.height - y + 3) / 4
++            || blocks.depth > dst_mip.depth - z)
++        return false;
++
++    packed_size = (VkDeviceSize)blocks.width * blocks.height * blocks.depth * bc.block_words * 4;
++    if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator, packed_size,
++            max(16, limits->minStorageBufferOffsetAlignment), &packed))
++        return false;
++
++    read.imageExtent = blocks;
++    read.bufferOffset = packed.offset;
++    info.srcImage = src->res.vk_image;
++    info.srcImageLayout = d3d12_resource_pick_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    info.dstBuffer = packed.buffer;
++    info.regionCount = 1;
++    info.pRegions = &read;
++
++    d3d12_command_list_transition_image_layout(list, info.srcImage, &read.imageSubresource,
++            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, src->common_layout,
++            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, info.srcImageLayout);
++    VK_CALL(vkCmdCopyImageToBuffer2KHR(list->vk_command_buffer, &info));
++    d3d12_command_list_transition_image_layout(list, info.srcImage, &read.imageSubresource,
++            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, info.srcImageLayout,
++            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, src->common_layout);
++
++    write.imageOffset = (VkOffset3D){x, y, z};
++    write.bufferOffset = packed.offset;
++    write.bufferRowLength = blocks.width * 4;
++    write.bufferImageHeight = blocks.height * 4;
++    write.imageExtent = (VkExtent3D){min(write.bufferRowLength, dst_mip.width - x),
++            min(write.bufferImageHeight, dst_mip.height - y), blocks.depth};
++    if (!vpp_decode_bc_upload(list, packed.buffer, &write, dst->desc.Format, &decoded))
++        return false;
++
++    vpp_copy_buffer_to_texture(list, decoded.buffer, dst, &write);
++    return true;
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegion(d3d12_command_list_iface *iface,
+         const D3D12_TEXTURE_COPY_LOCATION *dst, UINT dst_x, UINT dst_y, UINT dst_z,
+         const D3D12_TEXTURE_COPY_LOCATION *src, const D3D12_BOX *src_box)
+@@ -6406,6 +6545,17 @@
+     dst_resource = impl_from_ID3D12Resource(dst->pResource);
+     src_resource = impl_from_ID3D12Resource(src->pResource);
+ 
++    if ((dst_resource->flags & VKD3D_RESOURCE_BC_DECODED) && !(src_resource->flags & VKD3D_RESOURCE_BC_DECODED)
++            && src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX)
++    {
++        d3d12_command_list_track_resource_usage(list, src_resource, true);
++        d3d12_command_list_end_current_render_pass(list, false);
++        if (!vpp_copy_packed_bc_region(list, src_resource, src->SubresourceIndex, src_box,
++                dst_resource, dst->SubresourceIndex, dst_x, dst_y, dst_z))
++            d3d12_command_list_mark_as_invalid(list, "Unable to copy packed texels to an emulated BC region.\n");
++        return;
++    }
++
+     if (((src_resource->flags ^ dst_resource->flags) & VKD3D_RESOURCE_BC_DECODED)
+             && !(src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT
+                 && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
+@@ -6486,7 +6636,6 @@
+             && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX)
+     {
+         struct vkd3d_scratch_allocation decoded;
+-        VkCopyBufferToImageInfo2KHR copy_info;
+ 
+         assert(d3d12_resource_is_texture(dst_resource));
+         assert(d3d12_resource_is_buffer(src_resource));
+@@ -6516,34 +6665,8 @@
+             return;
+         }
+ 
+-        vk_layout = d3d12_resource_pick_layout(dst_resource, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+-
+-        writes_full_subresource = d3d12_image_copy_writes_full_subresource(dst_resource,
+-                &buffer_image_copy.imageExtent, &buffer_image_copy.imageSubresource);
+-
+-        d3d12_command_list_track_resource_usage(list, dst_resource, !writes_full_subresource);
+-
+-        d3d12_command_list_transition_image_layout(list, dst_resource->res.vk_image,
+-                &buffer_image_copy.imageSubresource, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                0, writes_full_subresource ? VK_IMAGE_LAYOUT_UNDEFINED : dst_resource->common_layout,
+-                VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                VK_ACCESS_TRANSFER_WRITE_BIT, vk_layout);
+-
+-        copy_info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2_KHR;
+-        copy_info.pNext = NULL;
+-        copy_info.srcBuffer = (dst_resource->flags & VKD3D_RESOURCE_BC_DECODED)
+-                ? decoded.buffer : src_resource->res.vk_buffer;
+-        copy_info.dstImage = dst_resource->res.vk_image;
+-        copy_info.dstImageLayout = vk_layout;
+-        copy_info.regionCount = 1;
+-        copy_info.pRegions = &buffer_image_copy;
+-
+-        VK_CALL(vkCmdCopyBufferToImage2KHR(list->vk_command_buffer, &copy_info));
+-
+-        d3d12_command_list_transition_image_layout(list, dst_resource->res.vk_image,
+-                &buffer_image_copy.imageSubresource, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                VK_ACCESS_TRANSFER_WRITE_BIT, vk_layout, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                0, dst_resource->common_layout);
++        vpp_copy_buffer_to_texture(list, (dst_resource->flags & VKD3D_RESOURCE_BC_DECODED)
++                ? decoded.buffer : src_resource->res.vk_buffer, dst_resource, &buffer_image_copy);
+     }
+     else if (src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
+             && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX)
+@@ -6603,6 +6726,24 @@
+ 
+     dst_resource = impl_from_ID3D12Resource(dst);
+     src_resource = impl_from_ID3D12Resource(src);
++
++    if ((dst_resource->flags & VKD3D_RESOURCE_BC_DECODED) && vpp_packed_bc_pair(src_resource->desc.Format, dst_resource->desc.Format)
++            && dst_resource->desc.Width == 4 * src_resource->desc.Width && dst_resource->desc.Height == 4 * src_resource->desc.Height
++            && dst_resource->desc.DepthOrArraySize == src_resource->desc.DepthOrArraySize
++            && dst_resource->desc.MipLevels == src_resource->desc.MipLevels)
++    {
++        d3d12_command_list_track_resource_usage(list, src_resource, true);
++        d3d12_command_list_end_current_render_pass(list, false);
++        for (i = 0; i < d3d12_resource_get_sub_resource_count(src_resource); ++i)
++        {
++            if (!vpp_copy_packed_bc_region(list, src_resource, i, NULL, dst_resource, i, 0, 0, 0))
++            {
++                d3d12_command_list_mark_as_invalid(list, "Unable to copy packed texels to an emulated BC resource.\n");
++                break;
++            }
++        }
++        return;
++    }
+ 
+     if ((src_resource->flags ^ dst_resource->flags) & VKD3D_RESOURCE_BC_DECODED)
+     {

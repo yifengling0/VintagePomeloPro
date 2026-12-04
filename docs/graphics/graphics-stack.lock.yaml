@@ -787,6 +787,10 @@
       {
         "path": "patches/vkd3d-proton/0026-retire-mapped-descriptor-tables-with-command-allocators.patch",
         "sha256": "4372ba051af63a0e2891b6e0097e03e08d95a5a5ea71ca926441927684c78d6d"
+      },
+      {
+        "path": "patches/vkd3d-proton/0027-copy-packed-texture-regions-into-emulated-bc-images.patch",
+        "sha256": "11367088a4009d8835a49de19dda16a0d011250332b8f9c89609fbc4292be741"
       }
     ],
     "wlroots": [
