@@ -1,0 +1,936 @@
+From d7ac98d90f8e90e7ecd28864b533c491c63ce40a Mon Sep 17 00:00:00 2001
+Subject: [PATCH] vkd3d: virtualize large Direct resource descriptor heaps
+
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -4208,7 +4208,7 @@
+         return E_INVALIDARG;
+     }
+ 
+-    return S_OK;
++    return d3d12_device_get_removed_reason(list->device);
+ }
+ 
+ static bool d3d12_command_list_find_query(struct d3d12_command_list *list,
+@@ -4424,6 +4424,9 @@
+     memset(list->so_counter_buffer_offsets, 0, sizeof(list->so_counter_buffer_offsets));
+ 
+     list->cbv_srv_uav_descriptors_types = NULL;
++    list->mapped_resource_heap = NULL;
++    list->limited_resource_heap_va = 0;
++    list->limited_resource_heap_count = 0;
+     list->cbv_srv_uav_descriptors_view = NULL;
+     list->vrs_image = NULL;
+ 
+@@ -5123,8 +5126,16 @@
+         types = list->cbv_srv_uav_descriptors_types;
+         if (view)
+         {
+-            view += bindings->descriptor_tables[hoist_desc->table_index] + hoist_desc->table_offset;
+-            types += bindings->descriptor_tables[hoist_desc->table_index] + hoist_desc->table_offset;
++            uint64_t index = (uint64_t)bindings->descriptor_tables[hoist_desc->table_index] + hoist_desc->table_offset;
++
++            if (list->limited_resource_heap_va && index >= list->limited_resource_heap_count)
++            {
++                d3d12_device_mark_as_removed(list->device, E_OUTOFMEMORY,
++                        "Hoisted descriptor index %"PRIu64" exceeds the backed resource heap.", index);
++                return;
++            }
++            view += index;
++            types += index;
+         }
+ 
+         root_parameter = &bindings->root_descriptors[hoist_desc->parameter_index];
+@@ -5161,6 +5172,12 @@
+ 
+     if (!rs)
+         return;
++    if (list->mapped_resource_heap && ((rs->d3d12_flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED)
++            || list->active_bind_point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR))
++    {
++        d3d12_device_mark_as_removed(list->device, E_NOTIMPL, "Shader-side heap indexing is outside this experiment.");
++        return;
++    }
+ 
+     if (list->active_bind_point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR)
+     {
+@@ -7467,6 +7484,13 @@
+ 
+     TRACE("iface %p, heap_count %u, heaps %p.\n", iface, heap_count, heaps);
+ 
++    /* SetDescriptorHeaps replaces the entire set, including omitted heaps. */
++    list->mapped_resource_heap = NULL;
++    list->limited_resource_heap_va = 0;
++    list->limited_resource_heap_count = 0;
++    list->cbv_srv_uav_descriptors_types = NULL;
++    list->cbv_srv_uav_descriptors_view = NULL;
++
+     for (i = 0; i < heap_count; i++)
+     {
+         struct d3d12_descriptor_heap *heap = impl_from_ID3D12DescriptorHeap(heaps[i]);
+@@ -7491,6 +7515,9 @@
+             d = d3d12_desc_decode_va(heap->cpu_va.ptr);
+             list->cbv_srv_uav_descriptors_types = d.types;
+             list->cbv_srv_uav_descriptors_view = d.view;
++            list->mapped_resource_heap = heap->logical_slots ? heap : NULL;
++            list->limited_resource_heap_va = heap->vk_descriptor_count < heap->desc.NumDescriptors ? heap->gpu_va : 0;
++            list->limited_resource_heap_count = heap->vk_descriptor_count;
+         }
+     }
+ 
+@@ -7556,6 +7583,19 @@
+             impl_from_ID3D12RootSignature(root_signature));
+ }
+ 
++static bool d3d12_command_list_map_handle(struct d3d12_command_list *list,
++        D3D12_GPU_DESCRIPTOR_HANDLE handle, uint32_t count, uint32_t *physical)
++{
++    *physical = d3d12_desc_heap_offset_from_gpu_handle(handle);
++    if (!list->mapped_resource_heap || (handle.ptr & ~(uint64_t)UINT32_MAX) != list->limited_resource_heap_va)
++        return true;
++    if (d3d12_map_table(list->mapped_resource_heap, *physical, count, physical))
++        return true;
++    d3d12_device_mark_as_removed(list->device, count == UINT32_MAX ? E_NOTIMPL : E_OUTOFMEMORY,
++            "Cannot represent descriptor table at %u, span %u in the physical heap.", *physical, count);
++    return false;
++}
++
+ static void d3d12_command_list_set_descriptor_table(struct d3d12_command_list *list,
+         VkPipelineBindPoint bind_point, unsigned int index, D3D12_GPU_DESCRIPTOR_HANDLE base_descriptor)
+ {
+@@ -7566,7 +7606,9 @@
+     table = root_signature_get_descriptor_table(root_signature, index);
+ 
+     assert(table && index < ARRAY_SIZE(bindings->descriptor_tables));
+-    bindings->descriptor_tables[index] = d3d12_desc_heap_offset_from_gpu_handle(base_descriptor);
++    if (!d3d12_command_list_map_handle(list, base_descriptor, max(1u, root_signature->table_span[index]),
++            &bindings->descriptor_tables[index]))
++        return;
+     bindings->descriptor_table_active_mask |= (uint64_t)1 << index;
+ 
+     if (root_signature->descriptor_table_count)
+@@ -8521,7 +8563,19 @@
+ 
+     memcpy(color.uint32, values, sizeof(color.uint32));
+ 
++    {
++        uint32_t physical;
++        if (!d3d12_command_list_map_handle(list, gpu_handle, 1, &physical)
++                || !d3d12_translate_cpu(&cpu_handle.ptr, 1))
++        {
++            d3d12_device_mark_as_removed(list->device, E_OUTOFMEMORY, "No backing for clear UAV.");
++            return;
++        }
++    }
++
+     d = d3d12_desc_decode_va(cpu_handle.ptr);
++    if (!d3d12_desc_check_backing(&d, 1))
++        return;
+     resource_impl = impl_from_ID3D12Resource(resource);
+ 
+     if (!vkd3d_clear_uav_info_from_desc(&args, &d))
+@@ -8611,7 +8665,19 @@
+     TRACE("iface %p, gpu_handle %#"PRIx64", cpu_handle %lx, resource %p, values %p, rect_count %u, rects %p.\n",
+             iface, gpu_handle.ptr, cpu_handle.ptr, resource, values, rect_count, rects);
+ 
++    {
++        uint32_t physical;
++        if (!d3d12_command_list_map_handle(list, gpu_handle, 1, &physical)
++                || !d3d12_translate_cpu(&cpu_handle.ptr, 1))
++        {
++            d3d12_device_mark_as_removed(list->device, E_OUTOFMEMORY, "No backing for clear UAV.");
++            return;
++        }
++    }
++
+     d = d3d12_desc_decode_va(cpu_handle.ptr);
++    if (!d3d12_desc_check_backing(&d, 1))
++        return;
+     memcpy(color.float32, values, sizeof(color.float32));
+     resource_impl = impl_from_ID3D12Resource(resource);
+ 
+@@ -10511,7 +10577,7 @@
+     TRACE("iface %p, command_list_count %u, command_lists %p.\n",
+             iface, command_list_count, command_lists);
+ 
+-    if (!command_list_count)
++    if (!command_list_count || FAILED(d3d12_device_get_removed_reason(command_queue->device)))
+         return;
+ 
+     if (FAILED(hr = vkd3d_memory_allocator_flush_clears(
+@@ -10648,7 +10714,12 @@
+     struct d3d12_command_queue_submission sub;
+     struct d3d12_fence *fence;
+ 
++    HRESULT hr;
++
+     TRACE("iface %p, fence %p, value %#"PRIx64".\n", iface, fence_iface, value);
++
++    if (FAILED(hr = d3d12_device_get_removed_reason(command_queue->device)))
++        return hr;
+ 
+     fence = impl_from_ID3D12Fence(fence_iface);
+     d3d12_fence_inc_ref(fence);
+@@ -10667,7 +10738,12 @@
+     struct d3d12_command_queue_submission sub;
+     struct d3d12_fence *fence;
+ 
++    HRESULT hr;
++
+     TRACE("iface %p, fence %p, value %#"PRIx64".\n", iface, fence_iface, value);
++
++    if (FAILED(hr = d3d12_device_get_removed_reason(command_queue->device)))
++        return hr;
+ 
+     fence = impl_from_ID3D12Fence(fence_iface);
+     d3d12_fence_inc_ref(fence);
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -741,7 +741,9 @@
+     INFO("vkd3d-proton - build: %"PRIx64".\n", vkd3d_build);
+ 
+     if (vkd3d_get_program_name(application_name))
++    {
+         application_info.pApplicationName = application_name;
++    }
+ 
+     TRACE("Application: %s.\n", debugstr_a(application_info.pApplicationName));
+ 
+@@ -3934,26 +3936,57 @@
+             &IID_ID3D12RootSignature, riid, root_signature);
+ }
+ 
++static bool d3d12_device_map_write(struct d3d12_device *device, D3D12_CPU_DESCRIPTOR_HANDLE *descriptor,
++        struct d3d12_desc_split *original)
++{
++    *original = d3d12_desc_decode_va(descriptor->ptr);
++    if (!original->heap->logical_slots)
++        return true;
++    pthread_mutex_lock(&original->heap->update_lock);
++    if (d3d12_translate_cpu(&descriptor->ptr, 1))
++        return true;
++    pthread_mutex_unlock(&original->heap->update_lock);
++    d3d12_device_mark_as_removed(device, E_OUTOFMEMORY, "No backing for descriptor write.");
++    return false;
++}
++
++static void d3d12_device_finish_write(const struct d3d12_desc_split *original)
++{
++    if (original->heap->logical_slots)
++    {
++        d3d12_publish_writes(original->heap, original->offset, 1);
++        pthread_mutex_unlock(&original->heap->update_lock);
++    }
++}
++
+ static void STDMETHODCALLTYPE d3d12_device_CreateConstantBufferView(d3d12_device_iface *iface,
+         const D3D12_CONSTANT_BUFFER_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE descriptor)
+ {
++    struct d3d12_desc_split original;
+     struct d3d12_device *device = impl_from_ID3D12Device(iface);
+ 
+     TRACE("iface %p, desc %p, descriptor %#lx.\n", iface, desc, descriptor.ptr);
+ 
++    if (!d3d12_device_map_write(device, &descriptor, &original))
++        return;
+     d3d12_desc_create_cbv(descriptor.ptr, device, desc);
++    d3d12_device_finish_write(&original);
+ }
+ 
+ static void STDMETHODCALLTYPE d3d12_device_CreateShaderResourceView(d3d12_device_iface *iface,
+         ID3D12Resource *resource, const D3D12_SHADER_RESOURCE_VIEW_DESC *desc,
+         D3D12_CPU_DESCRIPTOR_HANDLE descriptor)
+ {
++    struct d3d12_desc_split original;
+     struct d3d12_device *device = impl_from_ID3D12Device(iface);
+ 
+     TRACE("iface %p, resource %p, desc %p, descriptor %#lx.\n",
+             iface, resource, desc, descriptor.ptr);
+ 
++    if (!d3d12_device_map_write(device, &descriptor, &original))
++        return;
+     d3d12_desc_create_srv(descriptor.ptr, device, impl_from_ID3D12Resource(resource), desc);
++    d3d12_device_finish_write(&original);
+ }
+ 
+ VKD3D_THREAD_LOCAL struct D3D12_UAV_INFO *d3d12_uav_info = NULL;
+@@ -3962,6 +3995,7 @@
+         ID3D12Resource *resource, ID3D12Resource *counter_resource,
+         const D3D12_UNORDERED_ACCESS_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE descriptor)
+ {
++    struct d3d12_desc_split original;
+     VkImageViewAddressPropertiesNVX out_info = { VK_STRUCTURE_TYPE_IMAGE_VIEW_ADDRESS_PROPERTIES_NVX };
+     VkImageViewHandleInfoNVX imageViewHandleInfo = { VK_STRUCTURE_TYPE_IMAGE_VIEW_HANDLE_INFO_NVX };
+     const struct vkd3d_vk_device_procs *vk_procs;
+@@ -3971,10 +4005,18 @@
+     TRACE("iface %p, resource %p, counter_resource %p, desc %p, descriptor %#lx.\n",
+             iface, resource, counter_resource, desc, descriptor.ptr);
+ 
++    if (!d3d12_device_map_write(device, &descriptor, &original))
++    {
++        d3d12_uav_info = NULL;
++        return;
++    }
++
+     d3d12_desc_create_uav(descriptor.ptr,
+             device, d3d12_resource_,
+             impl_from_ID3D12Resource(counter_resource), desc);
+     
++    d3d12_device_finish_write(&original);
++
+     /* d3d12_uav_info stores the pointer to data from previous call to d3d12_device_vkd3d_ext_CaptureUAVInfo(). Below code will update the data. */
+     if (d3d12_uav_info)
+     {
+@@ -4043,6 +4085,46 @@
+         D3D12_DESCRIPTOR_HEAP_TYPE heap_type,
+         UINT descriptor_count)
+ {
++    struct d3d12_desc_split destination;
++    vkd3d_cpu_descriptor_va_t physical_dst = dst.ptr, physical_src = src.ptr;
++    unsigned int i;
++    if (!descriptor_count)
++        return;
++    destination = d3d12_desc_decode_va(dst.ptr);
++    if (destination.heap->logical_slots)
++    {
++        /* D3D12 requires a non-shader-visible source for descriptor copies. */
++        if (d3d12_desc_decode_va(src.ptr).heap->logical_slots ||
++                destination.offset >= destination.heap->desc.NumDescriptors ||
++                descriptor_count > destination.heap->desc.NumDescriptors - destination.offset)
++        {
++            d3d12_device_mark_as_removed(device, E_INVALIDARG, "Invalid mapped descriptor copy.");
++            return;
++        }
++        pthread_mutex_lock(&destination.heap->update_lock);
++        if (d3d12_translate_cpu(&physical_dst, descriptor_count))
++        {
++            d3d12_desc_copy(physical_dst, physical_src, descriptor_count, heap_type, device);
++            d3d12_publish_writes(destination.heap, destination.offset, descriptor_count);
++        }
++        else
++        {
++            for (i = 0; i < descriptor_count; ++i)
++            {
++                physical_dst = dst.ptr + (size_t)i * VKD3D_RESOURCE_DESC_INCREMENT;
++                if (!d3d12_translate_cpu(&physical_dst, 1))
++                {
++                    d3d12_device_mark_as_removed(device, E_OUTOFMEMORY, "No backing for descriptor copy.");
++                    break;
++                }
++                d3d12_desc_copy(physical_dst, src.ptr + (size_t)i * VKD3D_RESOURCE_DESC_INCREMENT,
++                        1, heap_type, device);
++                d3d12_publish_writes(destination.heap, destination.offset + i, 1);
++            }
++        }
++        pthread_mutex_unlock(&destination.heap->update_lock);
++        return;
++    }
+ #ifndef VKD3D_ENABLE_DESCRIPTOR_QA
+     if (descriptor_count == 1)
+     {
+@@ -4089,8 +4171,7 @@
+         {
+             case D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER:
+             case D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV:
+-                d3d12_desc_copy(dst.ptr, src.ptr, copy_count,
+-                        descriptor_heap_type, device);
++                d3d12_device_copy_descriptors_cbv_srv_uav_sampler(device, dst, src, descriptor_heap_type, copy_count);
+                 break;
+             case D3D12_DESCRIPTOR_HEAP_TYPE_RTV:
+             case D3D12_DESCRIPTOR_HEAP_TYPE_DSV:
+@@ -4369,7 +4450,7 @@
+ 
+     TRACE("iface %p.\n", iface);
+ 
+-    return device->removed_reason;
++    return d3d12_device_get_removed_reason(device);
+ }
+ 
+ static void STDMETHODCALLTYPE d3d12_device_GetCopyableFootprints1(d3d12_device_iface *iface,
+@@ -6330,12 +6411,14 @@
+ {
+     va_list args;
+ 
++    if (vkd3d_atomic_uint32_compare_exchange(&device->removed_reason, S_OK, reason,
++            vkd3d_memory_order_relaxed, vkd3d_memory_order_relaxed) != S_OK)
++        return;
++
+     va_start(args, message);
+     WARN("Device %p is lost (reason %#x, \"%s\").\n",
+             device, reason, vkd3d_dbg_vsprintf(message, args));
+     va_end(args);
+-
+-    device->removed_reason = reason;
+ }
+ 
+ HRESULT vkd3d_create_thread(struct vkd3d_instance *instance,
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -3199,6 +3199,249 @@
+         vkd3d_view_destroy(view, device);
+ }
+ 
++/* Mappings remain valid for the heap lifetime. Each search cursor trims only
++ * occupied endpoints, so smaller requests can still reuse interior holes. */
++static bool d3d12_find_slot_run(const uint8_t *owned, uint32_t begin, uint32_t end,
++        uint32_t count, bool backwards, uint32_t *physical)
++{
++    uint32_t i, run = 0;
++    if (count > end - begin)
++        return false;
++    for (i = 0; i < end - begin; ++i)
++    {
++        uint32_t slot = backwards ? end - 1 - i : begin + i;
++        run = owned[slot] ? 0 : run + 1;
++        if (run == count)
++        {
++            *physical = backwards ? slot : slot + 1 - count;
++            return true;
++        }
++    }
++    return false;
++}
++
++static bool d3d12_find_dynamic_run(struct d3d12_descriptor_heap *heap, uint32_t count,
++        bool table_copy, uint32_t *physical)
++{
++    int region;
++    for (region = 1; region >= 0; --region)
++    {
++        uint32_t *first = &heap->first_free[region], *end = &heap->end_free[region];
++        while (*first < *end && heap->owned_slots[*first])
++            ++*first;
++        while (*end > *first && heap->owned_slots[*end - 1])
++            --*end;
++        if (d3d12_find_slot_run(heap->owned_slots, *first, *end, count, table_copy, physical))
++            return true;
++    }
++    /* A contiguous run may straddle the soft boundary. */
++    if (heap->end_free[0] == heap->reserve_start && heap->first_free[1] == heap->reserve_start)
++        return d3d12_find_slot_run(heap->owned_slots, heap->first_free[0], heap->end_free[1],
++                count, table_copy, physical);
++    return false;
++}
++
++static void d3d12_report_map_pressure(struct d3d12_descriptor_heap *heap,
++        uint32_t first, uint32_t count, const char *operation)
++{
++    uint32_t i, run = 0, largest = 0;
++    if (heap->map_pressure_reported)
++        return;
++    heap->map_pressure_reported = true;
++    for (i = 0; i < heap->vk_descriptor_count; ++i)
++    {
++        run = heap->owned_slots[i] ? 0 : run + 1;
++        largest = max(largest, run);
++    }
++    WARN("Descriptor reserve %s logical=%u count=%u free=%u largest=%u reserve_used=%u table_slots=%u.\n",
++            operation, first, count, heap->vk_descriptor_count - heap->used_slots, largest,
++            heap->reserve_used, heap->table_slots);
++}
++
++static bool d3d12_map_range_locked(struct d3d12_descriptor_heap *heap,
++        uint32_t first, uint32_t count, uint32_t *physical)
++{
++    const uint32_t capacity = heap->vk_descriptor_count;
++    uint32_t i, candidate = first;
++    bool anchored = false, identity;
++
++    if (!count || count > capacity || first >= heap->desc.NumDescriptors ||
++            count > heap->desc.NumDescriptors - first)
++        return false;
++    if (count == 1 && heap->logical_slots[first])
++    {
++        *physical = heap->logical_slots[first] - 1;
++        return true;
++    }
++    for (i = 0; i < count; ++i)
++    {
++        uint32_t entry = heap->logical_slots[first + i];
++        if (!entry)
++            continue;
++        if (entry - 1 < i || (anchored && entry - 1 - i != candidate))
++            return false;
++        candidate = entry - 1 - i;
++        anchored = true;
++    }
++
++    identity = first < heap->reserve_start && first <= capacity - count;
++    if ((anchored || identity) && candidate <= capacity - count)
++    {
++        for (i = 0; i < count; ++i)
++            if (heap->owned_slots[candidate + i] && !heap->logical_slots[first + i])
++                break;
++        if (i == count)
++            goto assign;
++    }
++    if (anchored || !d3d12_find_dynamic_run(heap, count, false, &candidate))
++        return false;
++
++assign:
++    for (i = 0; i < count; ++i)
++    {
++        if (heap->logical_slots[first + i])
++            continue;
++        heap->logical_slots[first + i] = candidate + i + 1;
++        heap->owned_slots[candidate + i] = 1;
++        ++heap->used_slots;
++        heap->reserve_used += candidate + i >= heap->reserve_start;
++    }
++    *physical = candidate;
++    return true;
++}
++
++/* Maintain a contiguous copy for a bounded root table only when its primary
++ * slots cannot be addressed with one base. Both base and copies stay stable
++ * until heap destruction, including while command buffers are in flight. */
++static vkd3d_cpu_descriptor_va_t d3d12_physical_va(const struct d3d12_descriptor_heap *heap, uint32_t index)
++{
++    return heap->cpu_va.ptr + (size_t)index * VKD3D_RESOURCE_DESC_INCREMENT;
++}
++
++bool d3d12_map_table(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count, uint32_t *physical)
++{
++    uint32_t i, primary, result;
++    struct d3d12_mapped_table *table;
++    bool ok = false;
++
++    pthread_mutex_lock(&heap->update_lock);
++    pthread_mutex_lock(&heap->map_lock);
++    if (!count || count > heap->vk_descriptor_count || first >= heap->desc.NumDescriptors ||
++            count > heap->desc.NumDescriptors - first)
++        goto done;
++    for (table = heap->mapped_tables; table; table = table->next)
++    {
++        if (first >= table->first && first - table->first < table->count &&
++                count <= table->count - (first - table->first))
++        {
++            *physical = table->physical + first - table->first;
++            ok = true;
++            goto done;
++        }
++    }
++
++    if (d3d12_map_range_locked(heap, first, count, physical))
++    {
++        ok = true;
++        goto done;
++    }
++    for (i = 0; i < count; ++i)
++        if (!d3d12_map_range_locked(heap, first + i, 1, &primary))
++            goto done;
++    if (!d3d12_find_dynamic_run(heap, count, true, &result) || !(table = vkd3d_malloc(sizeof(*table))))
++        goto done;
++    heap->used_slots += count;
++    heap->table_slots += count;
++    heap->reserve_used += result + count - max(result, min(heap->reserve_start, result + count));
++    memset(heap->owned_slots + result, 1, count);
++    for (i = 0; i < count; ++i)
++    {
++        primary = heap->logical_slots[first + i] - 1;
++        if (heap->initialized[primary])
++            d3d12_desc_copy_single(d3d12_physical_va(heap, result + i), d3d12_physical_va(heap, primary), heap->device);
++    }
++    table->first = first;
++    table->count = count;
++    table->physical = result;
++    table->next = heap->mapped_tables;
++    heap->mapped_tables = table;
++    *physical = result;
++    ok = true;
++done:
++    if (!ok)
++        d3d12_report_map_pressure(heap, first, count, "table");
++    pthread_mutex_unlock(&heap->map_lock);
++    pthread_mutex_unlock(&heap->update_lock);
++    return ok;
++}
++
++void d3d12_publish_writes(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count)
++{
++    uint32_t i, primary, begin, end;
++    struct d3d12_mapped_table *table;
++
++    for (i = first; i < first + count; ++i)
++        heap->initialized[heap->logical_slots[i] - 1] = 1;
++    for (table = heap->mapped_tables; table; table = table->next)
++    {
++        begin = max(first, table->first);
++        end = min(first + count, table->first + table->count);
++        for (i = begin; i < end; ++i)
++        {
++            primary = heap->logical_slots[i] - 1;
++            d3d12_desc_copy_single(d3d12_physical_va(heap, table->physical + i - table->first),
++                    d3d12_physical_va(heap, primary), heap->device);
++        }
++    }
++}
++
++
++bool d3d12_map_range(struct d3d12_descriptor_heap *heap,
++        uint32_t first, uint32_t count, uint32_t *physical)
++{
++    bool ok;
++    if (!heap->logical_slots)
++    {
++        *physical = first;
++        return true;
++    }
++    pthread_mutex_lock(&heap->map_lock);
++    ok = d3d12_map_range_locked(heap, first, count, physical);
++    if (!ok && count == 1)
++        d3d12_report_map_pressure(heap, first, count, "write");
++    pthread_mutex_unlock(&heap->map_lock);
++    return ok;
++}
++
++bool d3d12_translate_cpu(vkd3d_cpu_descriptor_va_t *va, uint32_t count)
++{
++    struct d3d12_desc_split d = d3d12_desc_decode_va(*va);
++    uint32_t physical;
++    if (!d.heap->logical_slots)
++        return true;
++    if (!d3d12_map_range(d.heap, d.offset, count, &physical))
++        return false;
++    *va = d.heap->cpu_va.ptr + (size_t)physical * VKD3D_RESOURCE_DESC_INCREMENT;
++    return true;
++}
++
++
++bool d3d12_desc_check_backing(const struct d3d12_desc_split *desc, uint32_t count)
++{
++    const struct d3d12_descriptor_heap *heap = desc->heap;
++
++    if (!count || heap->vk_descriptor_count == heap->desc.NumDescriptors ||
++            (desc->offset < heap->vk_descriptor_count && count <= heap->vk_descriptor_count - desc->offset))
++        return true;
++
++    /* D3D12 descriptor writes and copies are void. Surface exhaustion through
++     * device removal before touching Vulkan sets or their CPU mappings. */
++    d3d12_device_mark_as_removed(heap->device, E_OUTOFMEMORY,
++            "Descriptor range at %u, count %u, exceeds %u backed resource descriptors.",
++            desc->offset, count, heap->vk_descriptor_count);
++    return false;
++}
++
+ void d3d12_desc_copy_single(vkd3d_cpu_descriptor_va_t dst_va, vkd3d_cpu_descriptor_va_t src_va,
+         struct d3d12_device *device)
+ {
+@@ -3214,6 +3457,8 @@
+ 
+     src = d3d12_desc_decode_va(src_va);
+     dst = d3d12_desc_decode_va(dst_va);
++    if (!d3d12_desc_check_backing(&dst, 1) || !d3d12_desc_check_backing(&src, 1))
++        return;
+ 
+     flags = src.types->flags;
+     set_mask = src.types->set_info_mask;
+@@ -3410,13 +3655,19 @@
+ void d3d12_desc_copy(vkd3d_cpu_descriptor_va_t dst_va, vkd3d_cpu_descriptor_va_t src_va,
+         unsigned int count, D3D12_DESCRIPTOR_HEAP_TYPE heap_type, struct d3d12_device *device)
+ {
++    struct d3d12_desc_split dst, src;
+     unsigned int i;
+ 
++    if (!count)
++        return;
++
++    dst = d3d12_desc_decode_va(dst_va);
++    src = d3d12_desc_decode_va(src_va);
++    if (!d3d12_desc_check_backing(&dst, count) || !d3d12_desc_check_backing(&src, count))
++        return;
++
+ #ifdef VKD3D_ENABLE_DESCRIPTOR_QA
+     {
+-        struct d3d12_desc_split dst, src;
+-        dst = d3d12_desc_decode_va(dst_va);
+-        src = d3d12_desc_decode_va(src_va);
+ 
+         for (i = 0; i < count; i++)
+         {
+@@ -5492,7 +5743,7 @@
+         {
+             VkDescriptorPoolSize *vk_pool_size = &vk_pool_sizes[pool_count++];
+             vk_pool_size->type = set_info->vk_descriptor_type;
+-            vk_pool_size->descriptorCount = descriptor_heap->desc.NumDescriptors;
++            vk_pool_size->descriptorCount = descriptor_heap->vk_descriptor_count;
+ 
+             if (vkd3d_descriptor_debug_active_qa_checks() &&
+                     descriptor_heap->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+@@ -5636,7 +5887,7 @@
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &descriptor_heap->device->vk_procs;
+     VkDescriptorSetVariableDescriptorCountAllocateInfoEXT vk_variable_count_info;
+-    uint32_t descriptor_count = descriptor_heap->desc.NumDescriptors;
++    uint32_t descriptor_count = descriptor_heap->vk_descriptor_count;
+     const struct d3d12_device *device = descriptor_heap->device;
+     VkDescriptorSetAllocateInfo vk_set_info;
+     VkResult vr;
+@@ -5907,16 +6158,44 @@
+ }
+ 
+ static HRESULT d3d12_descriptor_heap_init(struct d3d12_descriptor_heap *descriptor_heap,
+-        struct d3d12_device *device, const D3D12_DESCRIPTOR_HEAP_DESC *desc)
+-{
++        struct d3d12_device *device, const D3D12_DESCRIPTOR_HEAP_DESC *desc, uint32_t vk_descriptor_count)
++{
++    D3D12_DESCRIPTOR_HEAP_DESC backing_desc = *desc;
+     unsigned int i;
+     HRESULT hr;
+ 
++    backing_desc.NumDescriptors = vk_descriptor_count;
+     memset(descriptor_heap, 0, sizeof(*descriptor_heap));
+     descriptor_heap->ID3D12DescriptorHeap_iface.lpVtbl = &d3d12_descriptor_heap_vtbl;
+     descriptor_heap->refcount = 1;
+     descriptor_heap->device = device;
+     descriptor_heap->desc = *desc;
++    descriptor_heap->vk_descriptor_count = vk_descriptor_count;
++    if (vk_descriptor_count < desc->NumDescriptors)
++    {
++        if (pthread_mutex_init(&descriptor_heap->map_lock, NULL))
++            return E_OUTOFMEMORY;
++        if (pthread_mutex_init(&descriptor_heap->update_lock, NULL))
++        {
++            pthread_mutex_destroy(&descriptor_heap->map_lock);
++            return E_OUTOFMEMORY;
++        }
++        descriptor_heap->reserve_start = vk_descriptor_count - vk_descriptor_count / 16;
++        descriptor_heap->end_free[0] = descriptor_heap->first_free[1] = descriptor_heap->reserve_start;
++        descriptor_heap->end_free[1] = vk_descriptor_count;
++        descriptor_heap->initialized = vkd3d_calloc(vk_descriptor_count, sizeof(uint8_t));
++        descriptor_heap->logical_slots = vkd3d_calloc(desc->NumDescriptors, sizeof(uint32_t));
++        descriptor_heap->owned_slots = vkd3d_calloc(vk_descriptor_count, sizeof(uint8_t));
++        if (!descriptor_heap->logical_slots || !descriptor_heap->owned_slots || !descriptor_heap->initialized)
++        {
++            pthread_mutex_destroy(&descriptor_heap->update_lock);
++            vkd3d_free(descriptor_heap->initialized);
++            vkd3d_free(descriptor_heap->logical_slots);
++            vkd3d_free(descriptor_heap->owned_slots);
++            pthread_mutex_destroy(&descriptor_heap->map_lock);
++            return E_OUTOFMEMORY;
++        }
++    }
+ 
+     if (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
+         descriptor_heap->gpu_va = d3d12_device_get_descriptor_heap_gpu_va(device);
+@@ -5946,7 +6225,7 @@
+         }
+     }
+ 
+-    if (FAILED(hr = d3d12_descriptor_heap_init_data_buffer(descriptor_heap, device, desc)))
++    if (FAILED(hr = d3d12_descriptor_heap_init_data_buffer(descriptor_heap, device, &backing_desc)))
+         goto fail;
+ 
+     if (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
+@@ -5973,7 +6252,7 @@
+         case D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV:
+         case D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER:
+             meta = (struct vkd3d_descriptor_metadata_types *)descriptor_heap->descriptors;
+-            for (i = 0; i < descriptor_heap->desc.NumDescriptors; i++)
++            for (i = 0; i < descriptor_heap->vk_descriptor_count; i++)
+                 meta[i].set_info_mask = descriptor_heap->null_descriptor_template.set_info_mask;
+             break;
+ 
+@@ -5990,6 +6269,7 @@
+         const D3D12_DESCRIPTOR_HEAP_DESC *desc, struct d3d12_descriptor_heap **descriptor_heap)
+ {
+     size_t max_descriptor_count, descriptor_size;
++    uint32_t vk_descriptor_count = desc->NumDescriptors;
+     struct d3d12_descriptor_heap *object;
+     unsigned int num_descriptor_bits = 0;
+     unsigned int num_descriptors_pot = 0;
+@@ -6012,12 +6292,16 @@
+ 
+ #ifdef VKD3D_EXPERIMENTAL_LIMITED_RESOURCE_VIEW_HEAPS
+     if ((desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
+-            && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
+-            && desc->NumDescriptors > VKD3D_MAX_SHADER_VISIBLE_RESOURCE_VIEW_DESCRIPTOR_COUNT)
+-    {
+-        WARN("Experimental 500K profile rejects shader-visible CBV/SRV/UAV heaps larger than %u descriptors.\n",
+-                VKD3D_MAX_SHADER_VISIBLE_RESOURCE_VIEW_DESCRIPTOR_COUNT);
+-        return E_INVALIDARG;
++            && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
++    {
++        if (desc->NumDescriptors > VKD3D_MAX_SHADER_VISIBLE_RESOURCE_VIEW_DESCRIPTOR_COUNT
++                && (!vkd3d_winehua_uses_direct_vulkan()
++                    || desc->NumDescriptors > VKD3D_MAX_LOGICAL_RESOURCE_VIEW_DESCRIPTOR_COUNT))
++            return E_INVALIDARG;
++
++        /* Keep GetDesc and descriptor handle arithmetic in the requested
++         * range. The experimental map supplies physical Vulkan slots on demand. */
++        vk_descriptor_count = min(desc->NumDescriptors, VKD3D_MAX_SHADER_VISIBLE_RESOURCE_VIEW_DESCRIPTOR_COUNT);
+     }
+ #endif
+ 
+@@ -6068,7 +6352,7 @@
+         return E_OUTOFMEMORY;
+     memset(object, 0, required_size);
+ 
+-    if (FAILED(hr = d3d12_descriptor_heap_init(object, device, desc)))
++    if (FAILED(hr = d3d12_descriptor_heap_init(object, device, desc, vk_descriptor_count)))
+     {
+         vkd3d_free_aligned(object);
+         return hr;
+@@ -6089,8 +6373,13 @@
+     TRACE("Created descriptor heap %p.\n", object);
+ 
+ #ifdef VKD3D_ENABLE_DESCRIPTOR_QA
+-    object->cookie = vkd3d_allocate_cookie();
+-    vkd3d_descriptor_debug_register_heap(object->descriptor_heap_info.host_ptr, object->cookie, desc);
++    {
++        D3D12_DESCRIPTOR_HEAP_DESC backing_desc = *desc;
++
++        backing_desc.NumDescriptors = vk_descriptor_count;
++        object->cookie = vkd3d_allocate_cookie();
++        vkd3d_descriptor_debug_register_heap(object->descriptor_heap_info.host_ptr, object->cookie, &backing_desc);
++    }
+ #endif
+ 
+     *descriptor_heap = object;
+@@ -6103,6 +6392,23 @@
+     const struct vkd3d_vk_device_procs *vk_procs = &descriptor_heap->device->vk_procs;
+     struct d3d12_device *device = descriptor_heap->device;
+ 
++    if (descriptor_heap->logical_slots)
++    {
++        INFO("Descriptor reserve summary used=%u reserve_used=%u table_slots=%u physical=%u.\n",
++                descriptor_heap->used_slots, descriptor_heap->reserve_used,
++                descriptor_heap->table_slots, descriptor_heap->vk_descriptor_count);
++        while (descriptor_heap->mapped_tables)
++        {
++            struct d3d12_mapped_table *next = descriptor_heap->mapped_tables->next;
++            vkd3d_free(descriptor_heap->mapped_tables);
++            descriptor_heap->mapped_tables = next;
++        }
++        vkd3d_free(descriptor_heap->initialized);
++        pthread_mutex_destroy(&descriptor_heap->update_lock);
++        vkd3d_free(descriptor_heap->logical_slots);
++        vkd3d_free(descriptor_heap->owned_slots);
++        pthread_mutex_destroy(&descriptor_heap->map_lock);
++    }
+     if (!descriptor_heap->device_allocation.vk_memory)
+         vkd3d_free(descriptor_heap->host_memory);
+ 
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -799,6 +799,9 @@
+             binding.register_count = range->NumDescriptors;
+             binding.descriptor_table = table->table_index;
+             binding.descriptor_offset = range_descriptor_offset;
++            if (!local_root_signature && i < ARRAY_SIZE(root_signature->table_span))
++                root_signature->table_span[i] = max(root_signature->table_span[i],
++                        (uint32_t)min((uint64_t)UINT32_MAX, (uint64_t)range_descriptor_offset + range->NumDescriptors));
+             binding.shader_visibility = vkd3d_shader_visibility_from_d3d12(p->ShaderVisibility);
+ 
+             switch (range->RangeType)
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -46,6 +46,12 @@
+ 
+ #define VK_CALL(f) (vk_procs->f)
+ 
++static inline bool vkd3d_winehua_uses_direct_vulkan(void)
++{
++    const char *backend = getenv("WINEHUA_VULKAN_BACKEND");
++    return backend && !strcmp(backend, "direct");
++}
++
+ #define MAKE_MAGIC(a,b,c,d) (((uint32_t)a) | (((uint32_t)b) << 8) | (((uint32_t)c) << 16) | (((uint32_t)d) << 24))
+ 
+ #define VKD3D_MAX_COMPATIBLE_FORMAT_COUNT 10u
+@@ -60,6 +66,7 @@
+ #define VKD3D_MAX_SHADER_VISIBLE_SAMPLER_DESCRIPTOR_COUNT 2048u
+ 
+ #ifdef VKD3D_EXPERIMENTAL_LIMITED_RESOURCE_VIEW_HEAPS
++#define VKD3D_MAX_LOGICAL_RESOURCE_VIEW_DESCRIPTOR_COUNT 1000000u
+ #define VKD3D_MAX_SHADER_VISIBLE_RESOURCE_VIEW_DESCRIPTOR_COUNT 500000u
+ #else
+ #define VKD3D_MAX_SHADER_VISIBLE_RESOURCE_VIEW_DESCRIPTOR_COUNT 1000000u
+@@ -1194,6 +1201,12 @@
+     pfn_vkd3d_host_mapping_copy_template_single copy_template_single;
+ };
+ 
++struct d3d12_mapped_table
++{
++    uint32_t first, count, physical;
++    struct d3d12_mapped_table *next;
++};
++
+ struct d3d12_descriptor_heap
+ {
+     ID3D12DescriptorHeap ID3D12DescriptorHeap_iface;
+@@ -1202,6 +1215,17 @@
+     uint64_t gpu_va;
+     D3D12_DESCRIPTOR_HEAP_DESC desc;
+     D3D12_CPU_DESCRIPTOR_HANDLE cpu_va;
++    uint32_t vk_descriptor_count;
++    uint32_t *logical_slots;
++    uint8_t *owned_slots;
++    uint32_t reserve_start;
++    /* Outer occupied slots never become free until heap destruction. */
++    uint32_t first_free[2], end_free[2];
++    uint32_t used_slots, reserve_used, table_slots;
++    bool map_pressure_reported;
++    pthread_mutex_t map_lock, update_lock;
++    struct d3d12_mapped_table *mapped_tables;
++    uint8_t *initialized;
+ 
+     VkDescriptorPool vk_descriptor_pool;
+ 
+@@ -1281,6 +1305,12 @@
+ 
+     return split;
+ }
++
++bool d3d12_map_range(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count, uint32_t *physical);
++bool d3d12_map_table(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count, uint32_t *physical);
++void d3d12_publish_writes(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count);
++bool d3d12_translate_cpu(vkd3d_cpu_descriptor_va_t *va, uint32_t count);
++bool d3d12_desc_check_backing(const struct d3d12_desc_split *desc, uint32_t count);
+ 
+ static inline uint32_t d3d12_desc_heap_offset_from_gpu_handle(D3D12_GPU_DESCRIPTOR_HANDLE handle)
+ {
+@@ -1396,6 +1426,7 @@
+     uint64_t root_descriptor_push_mask;
+ 
+     D3D12_ROOT_SIGNATURE_FLAGS d3d12_flags;
++    uint32_t table_span[D3D12_MAX_ROOT_COST];
+     unsigned int flags; /* vkd3d_root_signature_flag */
+ 
+     unsigned int binding_count;
+@@ -2074,6 +2105,9 @@
+     LONG *outstanding_submissions_count;
+ 
+     const struct vkd3d_descriptor_metadata_types *cbv_srv_uav_descriptors_types;
++    struct d3d12_descriptor_heap *mapped_resource_heap;
++    uint64_t limited_resource_heap_va;
++    uint32_t limited_resource_heap_count;
+     const struct vkd3d_descriptor_metadata_view *cbv_srv_uav_descriptors_view;
+ 
+     struct d3d12_resource *vrs_image;
+@@ -2985,7 +3019,7 @@
+     size_t descriptor_heap_gpu_va_size;
+     uint32_t descriptor_heap_gpu_next;
+ 
+-    HRESULT removed_reason;
++    uint32_t removed_reason;
+ 
+     const struct vkd3d_format *formats;
+     const struct vkd3d_format *depth_stencil_formats;
+@@ -3013,6 +3047,11 @@
+ void d3d12_device_unmap_vkd3d_queue(struct d3d12_device *device,
+         struct vkd3d_queue *queue);
+ bool d3d12_device_is_uma(struct d3d12_device *device, bool *coherent);
++static inline HRESULT d3d12_device_get_removed_reason(struct d3d12_device *device)
++{
++    return (HRESULT)vkd3d_atomic_uint32_load_explicit(&device->removed_reason, vkd3d_memory_order_relaxed);
++}
++
+ void d3d12_device_mark_as_removed(struct d3d12_device *device, HRESULT reason,
+         const char *message, ...) VKD3D_PRINTF_FUNC(3, 4);
+ 

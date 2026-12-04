@@ -1,0 +1,1305 @@
+From aeef05029081ad155ecb2bc653ac188a2c9c74d4 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] vkd3d: decode unsupported Direct BC textures on upload
+
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -6290,6 +6290,91 @@
+             0, 0);
+ }
+ 
++/* The source still uses D3D12 BC row, slice and subresource footprints. */
++static bool vpp_decode_bc_upload(struct d3d12_command_list *list,
++        VkBuffer source, VkBufferImageCopy2KHR *copy, DXGI_FORMAT format, struct vkd3d_scratch_allocation *decoded)
++{
++    struct d3d12_device *device = list->device;
++    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
++    const VkPhysicalDeviceLimits *limits = &device->device_info.properties2.properties.limits;
++    const VkExtent3D extent = copy->imageExtent;
++    const uint32_t width = align(extent.width, 4);
++    const uint32_t height = align(extent.height, 4);
++    const VkDeviceSize offset = copy->bufferOffset & ~(limits->minStorageBufferOffsetAlignment - 1);
++    const VkDeviceSize prefix = copy->bufferOffset - offset;
++    VkMemoryBarrier memory = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++    VkDescriptorBufferInfo buffers[2];
++    VkWriteDescriptorSet writes[2] = {0};
++    VkDeviceSize size, input_size;
++    struct vpp_bc_format bc;
++    uint32_t row_words, slice_words;
++    uint32_t params[7];
++    VkDescriptorSet set;
++    unsigned int i;
++
++    if (!(list->vk_queue_flags & VK_QUEUE_COMPUTE_BIT) || (copy->bufferOffset & 3)
++            || !extent.width || !extent.height || !extent.depth || !vpp_get_bc_format(format, &bc))
++        return false;
++
++    row_words = (copy->bufferRowLength / 4) * bc.block_words;
++    slice_words = row_words * ((copy->bufferImageHeight + 3) / 4);
++    size = (VkDeviceSize)width * height * extent.depth * bc.pixel_bytes;
++    input_size = prefix + 4 * ((VkDeviceSize)(extent.depth - 1) * slice_words
++            + (VkDeviceSize)((extent.height - 1) / 4) * row_words + width / 4 * bc.block_words);
++    if (size > limits->maxStorageBufferRange || input_size > limits->maxStorageBufferRange)
++        return false;
++
++    if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator, size,
++            max(16, limits->minStorageBufferOffsetAlignment), decoded))
++        return false;
++    set = d3d12_command_allocator_allocate_descriptor_set(list->allocator,
++            device->vpp_bc_set, VKD3D_DESCRIPTOR_POOL_TYPE_STATIC);
++    if (!set)
++        return false;
++
++    params[0] = width;
++    params[1] = height;
++    params[2] = bc.mode;
++    params[3] = prefix / 4;
++    params[4] = row_words;
++    params[5] = slice_words;
++    params[6] = extent.depth;
++    buffers[0] = (VkDescriptorBufferInfo){source, offset, input_size};
++    buffers[1] = (VkDescriptorBufferInfo){decoded->buffer, decoded->offset, size};
++    for (i = 0; i < ARRAY_SIZE(writes); ++i)
++    {
++        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++        writes[i].dstSet = set;
++        writes[i].dstBinding = i;
++        writes[i].descriptorCount = 1;
++        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++        writes[i].pBufferInfo = &buffers[i];
++    }
++    VK_CALL(vkUpdateDescriptorSets(device->vk_device, ARRAY_SIZE(writes), writes, 0, NULL));
++
++    memory.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;
++    memory.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
++    VK_CALL(vkCmdPipelineBarrier(list->vk_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
++            | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &memory, 0, NULL, 0, NULL));
++    d3d12_command_list_invalidate_current_pipeline(list, true);
++    d3d12_command_list_invalidate_root_parameters(list, VK_PIPELINE_BIND_POINT_COMPUTE, true);
++    VK_CALL(vkCmdBindPipeline(list->vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, device->vpp_bc_pipelines[bc.decoder]));
++    VK_CALL(vkCmdBindDescriptorSets(list->vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
++            device->vpp_bc_layout, 0, 1, &set, 0, NULL));
++    VK_CALL(vkCmdPushConstants(list->vk_command_buffer, device->vpp_bc_layout,
++            VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), params));
++    VK_CALL(vkCmdDispatch(list->vk_command_buffer, (width + 31) / 32, (height + 31) / 32, extent.depth));
++
++    memory.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
++    memory.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++    VK_CALL(vkCmdPipelineBarrier(list->vk_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
++            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &memory, 0, NULL, 0, NULL));
++    copy->bufferOffset = decoded->offset;
++    copy->bufferRowLength = width;
++    copy->bufferImageHeight = height;
++    return true;
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_CopyTextureRegion(d3d12_command_list_iface *iface,
+         const D3D12_TEXTURE_COPY_LOCATION *dst, UINT dst_x, UINT dst_y, UINT dst_z,
+         const D3D12_TEXTURE_COPY_LOCATION *src, const D3D12_BOX *src_box)
+@@ -6318,6 +6403,16 @@
+     dst_resource = impl_from_ID3D12Resource(dst->pResource);
+     src_resource = impl_from_ID3D12Resource(src->pResource);
+ 
++    if (((src_resource->flags ^ dst_resource->flags) & VKD3D_RESOURCE_BC_DECODED)
++            && !(src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT
++                && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
++                && (dst_resource->flags & VKD3D_RESOURCE_BC_DECODED)
++                && src->PlacedFootprint.Footprint.Format != DXGI_FORMAT_UNKNOWN))
++    {
++        d3d12_command_list_mark_as_invalid(list, "Unsupported copy involving an emulated BC texture.\n");
++        return;
++    }
++
+     d3d12_command_list_track_resource_usage(list, src_resource, true);
+ 
+     d3d12_command_list_end_current_render_pass(list, false);
+@@ -6387,6 +6482,7 @@
+     else if (src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT
+             && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX)
+     {
++        struct vkd3d_scratch_allocation decoded;
+         VkCopyBufferToImageInfo2KHR copy_info;
+ 
+         assert(d3d12_resource_is_texture(dst_resource));
+@@ -6410,6 +6506,12 @@
+                 dst->SubresourceIndex, &dst_resource->desc, src_format, dst_format, src_box, dst_x,
+                 dst_y, dst_z);
+         buffer_image_copy.bufferOffset += src_resource->mem.offset;
++        if ((dst_resource->flags & VKD3D_RESOURCE_BC_DECODED) &&
++                !vpp_decode_bc_upload(list, src_resource->res.vk_buffer, &buffer_image_copy, src->PlacedFootprint.Footprint.Format, &decoded))
++        {
++            d3d12_command_list_mark_as_invalid(list, "Unable to enqueue BC texture decompression.\n");
++            return;
++        }
+ 
+         vk_layout = d3d12_resource_pick_layout(dst_resource, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+ 
+@@ -6426,7 +6528,8 @@
+ 
+         copy_info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2_KHR;
+         copy_info.pNext = NULL;
+-        copy_info.srcBuffer = src_resource->res.vk_buffer;
++        copy_info.srcBuffer = (dst_resource->flags & VKD3D_RESOURCE_BC_DECODED)
++                ? decoded.buffer : src_resource->res.vk_buffer;
+         copy_info.dstImage = dst_resource->res.vk_image;
+         copy_info.dstImageLayout = vk_layout;
+         copy_info.regionCount = 1;
+@@ -6497,6 +6600,12 @@
+ 
+     dst_resource = impl_from_ID3D12Resource(dst);
+     src_resource = impl_from_ID3D12Resource(src);
++
++    if ((src_resource->flags ^ dst_resource->flags) & VKD3D_RESOURCE_BC_DECODED)
++    {
++        d3d12_command_list_mark_as_invalid(list, "Unsupported full copy involving an emulated BC texture.\n");
++        return;
++    }
+ 
+     d3d12_command_list_track_resource_usage(list, dst_resource, false);
+     d3d12_command_list_track_resource_usage(list, src_resource, true);
+diff --git a/libs/vkd3d/meson.build b/libs/vkd3d/meson.build
+--- a/libs/vkd3d/meson.build
++++ b/libs/vkd3d/meson.build
+@@ -28,6 +28,19 @@
+   'shaders/vs_swapchain_fullscreen.vert',
+   'shaders/fs_swapchain_fullscreen.frag',
+ ]
++
++# Keep the target environment and optimisation used by the BC decoders.
++bc_shader_generator = generator(glsl_compiler,
++  output    : [ '@BASENAME@.h' ],
++  arguments : [ '-V', '--target-env', 'vulkan1.1', '-Os', '--vn', '@BASENAME@', '@INPUT@', '-o', '@OUTPUT@' ])
++bc_shaders = [
++  'shaders/vpp_decode_rgtc.comp',
++  'shaders/vpp_decode_bc6.comp',
++  'shaders/vpp_decode_bc7.comp',
++  'shaders/vpp_decode_bc1.comp',
++  'shaders/vpp_decode_bc3.comp',
++]
++vkd3d_shader_headers = [glsl_generator.process(vkd3d_shaders), bc_shader_generator.process(bc_shaders)]
+ 
+ vkd3d_src = [
+   'bundle.c',
+@@ -63,7 +76,7 @@
+ endif
+ 
+ if not enable_d3d12
+-  vkd3d_lib = shared_library('vkd3d-proton', vkd3d_src, glsl_generator.process(vkd3d_shaders), vkd3d_build, vkd3d_version,
++  vkd3d_lib = shared_library('vkd3d-proton', vkd3d_src, vkd3d_shader_headers, vkd3d_build, vkd3d_version,
+     dependencies        : [ vkd3d_common_dep, vkd3d_shader_dep ] + vkd3d_extra_libs,
+     include_directories : vkd3d_private_includes,
+     install             : true,
+@@ -71,7 +84,7 @@
+     c_args              : '-DVKD3D_EXPORTS',
+     override_options    : [ 'c_std='+vkd3d_c_std ])
+ else
+-  vkd3d_lib = static_library('vkd3d-proton', vkd3d_src, glsl_generator.process(vkd3d_shaders), vkd3d_build, vkd3d_version,
++  vkd3d_lib = static_library('vkd3d-proton', vkd3d_src, vkd3d_shader_headers, vkd3d_build, vkd3d_version,
+     dependencies        : [ vkd3d_common_dep, vkd3d_shader_dep ] + vkd3d_extra_libs,
+     include_directories : vkd3d_private_includes,
+     override_options    : [ 'c_std='+vkd3d_c_std ])
+diff --git a/libs/vkd3d/meta.c b/libs/vkd3d/meta.c
+--- a/libs/vkd3d/meta.c
++++ b/libs/vkd3d/meta.c
+@@ -1368,6 +1368,62 @@
+     return value && value[0] == '1' && !value[1];
+ }
+ 
++
++#include "vpp_decode_rgtc.h"
++#include "vpp_decode_bc6.h"
++#include "vpp_decode_bc7.h"
++#include "vpp_decode_bc1.h"
++#include "vpp_decode_bc3.h"
++
++static void vpp_bc_cleanup(struct d3d12_device *device)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
++    unsigned int i;
++    for (i = 0; i < ARRAY_SIZE(device->vpp_bc_pipelines); ++i)
++    {
++        VK_CALL(vkDestroyPipeline(device->vk_device, device->vpp_bc_pipelines[i], NULL));
++        device->vpp_bc_pipelines[i] = VK_NULL_HANDLE;
++    }
++    VK_CALL(vkDestroyPipelineLayout(device->vk_device, device->vpp_bc_layout, NULL));
++    VK_CALL(vkDestroyDescriptorSetLayout(device->vk_device, device->vpp_bc_set, NULL));
++    device->vpp_bc_layout = VK_NULL_HANDLE;
++    device->vpp_bc_set = VK_NULL_HANDLE;
++}
++
++static void vpp_bc_init(struct d3d12_device *device)
++{
++    const VkDescriptorSetLayoutBinding bindings[] = {
++        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
++        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
++    };
++    const VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 7 * sizeof(uint32_t)};
++    const struct { const uint32_t *code; size_t size; } shaders[] = {
++        {vpp_decode_rgtc, sizeof(vpp_decode_rgtc)},
++        {vpp_decode_bc6, sizeof(vpp_decode_bc6)},
++        {vpp_decode_bc7, sizeof(vpp_decode_bc7)},
++        {vpp_decode_bc1, sizeof(vpp_decode_bc1)},
++        {vpp_decode_bc3, sizeof(vpp_decode_bc3)},
++    };
++    VkResult vr;
++    unsigned int i;
++
++    if (!vkd3d_winehua_uses_direct_vulkan())
++        return;
++    if ((vr = vkd3d_meta_create_descriptor_set_layout(device, ARRAY_SIZE(bindings), bindings, &device->vpp_bc_set)) < 0
++            || (vr = vkd3d_meta_create_pipeline_layout(device, 1, &device->vpp_bc_set, 1, &push, &device->vpp_bc_layout)) < 0)
++    {
++        ERR("BC texture decoder layout initialization failed: %d.\n", vr);
++        vpp_bc_cleanup(device);
++        return;
++    }
++    for (i = 0; i < ARRAY_SIZE(shaders); ++i)
++    {
++        if ((vr = vkd3d_meta_create_compute_pipeline(device, shaders[i].size, shaders[i].code,
++                device->vpp_bc_layout, NULL, &device->vpp_bc_pipelines[i])) < 0)
++            ERR("BC texture decoder %u initialization failed: %d.\n", i, vr);
++    }
++}
++
+ HRESULT vkd3d_meta_ops_init(struct vkd3d_meta_ops *meta_ops, struct d3d12_device *device)
+ {
+     HRESULT hr;
+@@ -1399,6 +1455,7 @@
+     if (FAILED(hr = vkd3d_predicate_ops_init(&meta_ops->predicate, device)))
+         goto fail_predicate_ops;
+ 
++    vpp_bc_init(device);
+     return S_OK;
+ 
+ fail_predicate_ops:
+@@ -1417,6 +1474,7 @@
+ 
+ HRESULT vkd3d_meta_ops_cleanup(struct vkd3d_meta_ops *meta_ops, struct d3d12_device *device)
+ {
++    vpp_bc_cleanup(device);
+     vkd3d_predicate_ops_cleanup(&meta_ops->predicate, device);
+     vkd3d_query_ops_cleanup(&meta_ops->query, device);
+     vkd3d_swapchain_ops_cleanup(&meta_ops->swapchain, device);
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -452,6 +452,35 @@
+     return (supported_flags & required_flags) == required_flags;
+ }
+ 
++bool vpp_get_bc_format(DXGI_FORMAT format, struct vpp_bc_format *bc)
++{
++    switch (format)
++    {
++        case DXGI_FORMAT_BC1_TYPELESS:
++        case DXGI_FORMAT_BC1_UNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM, 3, 2, 4, 0}; return true;
++        case DXGI_FORMAT_BC1_UNORM_SRGB: *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 3, 2, 4, 0}; return true;
++        case DXGI_FORMAT_BC2_TYPELESS:
++        case DXGI_FORMAT_BC2_UNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM, 4, 4, 4, 2}; return true;
++        case DXGI_FORMAT_BC2_UNORM_SRGB: *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 4, 4, 4, 2}; return true;
++        case DXGI_FORMAT_BC3_TYPELESS:
++        case DXGI_FORMAT_BC3_UNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM, 4, 4, 4, 0}; return true;
++        case DXGI_FORMAT_BC3_UNORM_SRGB: *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 4, 4, 4, 0}; return true;
++        case DXGI_FORMAT_BC4_TYPELESS:
++        case DXGI_FORMAT_BC4_UNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8_UNORM, 0, 2, 1, 1}; return true;
++        case DXGI_FORMAT_BC4_SNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8_SNORM, 0, 2, 1, 5}; return true;
++        case DXGI_FORMAT_BC5_TYPELESS:
++        case DXGI_FORMAT_BC5_UNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8_UNORM, 0, 4, 2, 2}; return true;
++        case DXGI_FORMAT_BC5_SNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8_SNORM, 0, 4, 2, 6}; return true;
++        case DXGI_FORMAT_BC6H_TYPELESS:
++        case DXGI_FORMAT_BC6H_UF16:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 4, 8, 0}; return true;
++        case DXGI_FORMAT_BC6H_SF16:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 4, 8, 1}; return true;
++        case DXGI_FORMAT_BC7_TYPELESS:
++        case DXGI_FORMAT_BC7_UNORM:    *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM, 2, 4, 4, 0}; return true;
++        case DXGI_FORMAT_BC7_UNORM_SRGB: *bc = (struct vpp_bc_format){DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 2, 4, 4, 0}; return true;
++        default: return false;
++    }
++}
++
+ static HRESULT vkd3d_create_image(struct d3d12_device *device,
+         const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags,
+         const D3D12_RESOURCE_DESC1 *desc, struct d3d12_resource *resource, VkImage *vk_image)
+@@ -462,6 +491,7 @@
+     VkImageFormatListCreateInfoKHR format_list;
+     const struct vkd3d_format *format;
+     VkImageCreateInfo image_info;
++    struct vpp_bc_format bc;
+     bool use_concurrent;
+     unsigned int i;
+     VkResult vr;
+@@ -712,6 +742,51 @@
+ 
+         if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS)
+             resource->flags |= VKD3D_RESOURCE_SIMULTANEOUS_ACCESS;
++    }
++
++    if (image_info.imageType != VK_IMAGE_TYPE_1D && vpp_get_bc_format(desc->Format, &bc)
++            && device->vpp_bc_pipelines[bc.decoder]
++            && image_info.usage == (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
++                | VK_IMAGE_USAGE_SAMPLED_BIT) && image_info.tiling == VK_IMAGE_TILING_OPTIMAL
++            && !(image_info.flags & ~(VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT_KHR
++                | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT
++                | VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT))
++            && !sparse_resource)
++    {
++        const struct vkd3d_format *backing = vkd3d_get_format(device, bc.backing, false);
++        VkImageFormatProperties limits;
++        vr = VK_CALL(vkGetPhysicalDeviceImageFormatProperties(device->vk_physical_device,
++                image_info.format, image_info.imageType, image_info.tiling, image_info.usage,
++                image_info.flags, &limits));
++        if (vr == VK_ERROR_FORMAT_NOT_SUPPORTED && backing
++                && VK_CALL(vkGetPhysicalDeviceImageFormatProperties(device->vk_physical_device,
++                    backing->vk_format, image_info.imageType, image_info.tiling, image_info.usage,
++                    image_info.flags, &limits)) == VK_SUCCESS
++                && limits.maxExtent.width >= image_info.extent.width
++                && limits.maxExtent.height >= image_info.extent.height
++                && limits.maxExtent.depth >= image_info.extent.depth && limits.maxMipLevels >= image_info.mipLevels)
++        {
++            image_info.format = backing->vk_format;
++            if (image_info.pNext == &format_list)
++            {
++                for (i = 0; i < compat_list.format_count; ++i)
++                {
++                    const VkFormat view = compat_list.vk_formats[i];
++                    bool srgb = view == VK_FORMAT_BC1_RGB_SRGB_BLOCK || view == VK_FORMAT_BC1_RGBA_SRGB_BLOCK
++                            || view == VK_FORMAT_BC2_SRGB_BLOCK || view == VK_FORMAT_BC3_SRGB_BLOCK
++                            || view == VK_FORMAT_BC7_SRGB_BLOCK;
++                    compat_list.vk_formats[i] = srgb ? VK_FORMAT_R8G8B8A8_SRGB : backing->vk_format;
++                    if (view == VK_FORMAT_BC1_RGB_UNORM_BLOCK || view == VK_FORMAT_BC1_RGBA_UNORM_BLOCK
++                            || view == VK_FORMAT_BC2_UNORM_BLOCK || view == VK_FORMAT_BC3_UNORM_BLOCK
++                            || view == VK_FORMAT_BC7_UNORM_BLOCK)
++                        compat_list.vk_formats[i] = VK_FORMAT_R8G8B8A8_UNORM;
++                }
++            }
++            if (resource)
++            {
++                resource->flags |= VKD3D_RESOURCE_BC_DECODED;
++            }
++        }
+     }
+ 
+     if ((vr = VK_CALL(vkCreateImage(device->vk_device, &image_info, NULL, vk_image))) < 0)
+@@ -4081,6 +4156,15 @@
+         FIXME("Failed to find format (resource format %#x, view format %#x).\n",
+                 resource->desc.Format, view_format);
+         return false;
++    }
++
++    if (resource->flags & VKD3D_RESOURCE_BC_DECODED)
++    {
++        struct vpp_bc_format bc;
++        DXGI_FORMAT format = view_format == DXGI_FORMAT_UNKNOWN ? resource->desc.Format : view_format;
++        if (!vpp_get_bc_format(format, &bc))
++            return false;
++        desc->format = vkd3d_get_format(device, bc.backing, false);
+     }
+ 
+     desc->aspect_mask = desc->format->vk_aspect_mask;
+diff --git a/libs/vkd3d/shaders/vpp_decode_bc1.comp b/libs/vkd3d/shaders/vpp_decode_bc1.comp
+new file mode 100644
+--- /dev/null
++++ b/libs/vkd3d/shaders/vpp_decode_bc1.comp
+@@ -0,0 +1,85 @@
++#version 450
++#define BC3 0
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0, std430) readonly buffer Blocks { uint words[]; };
++#if BC3
++layout(set = 0, binding = 1, std430) writeonly buffer Pixels { uint pixels[]; };
++#else
++layout(set = 0, binding = 1, std430) writeonly buffer Pixels { uvec4 rows[]; };
++#endif
++layout(push_constant) uniform Params { uint width; uint height; uint mode; uint sourceWord; uint rowWords; uint sliceWords; uint depth; };
++
++uvec3 unpack565(uint v) {
++    return uvec3((v >> 11) & 31u, (v >> 5) & 63u, v & 31u);
++}
++
++uint packColor(uvec3 c) {
++    return c.r | (c.g << 8) | (c.b << 16);
++}
++
++void main() {
++    const uint bc3 = BC3;
++    uvec2 block = gl_GlobalInvocationID.xy;
++    uint slice = gl_GlobalInvocationID.z;
++    if (slice >= depth) return;
++    uint cols = width / 4u;
++    if (block.x >= cols || block.y >= height / 4u)
++        return;
++    uint src = sourceWord + slice * sliceWords + block.y * rowWords + block.x * (2u + 2u * bc3);
++    uint colorWord = words[src + 2u * bc3];
++    uint colorIndices = words[src + 2u * bc3 + 1u];
++    uint e0 = colorWord & 65535u;
++    uint e1 = colorWord >> 16;
++    uvec3 c0 = unpack565(e0);
++    uvec3 c1 = unpack565(e1);
++    // Match the integer rounding of the vendored bcdec reference.
++    uvec3 first = (c0 * uvec3(527, 259, 527) + uvec3(23, 33, 23)) >> 6;
++    uvec3 second = (c1 * uvec3(527, 259, 527) + uvec3(23, 33, 23)) >> 6;
++    uint p0 = packColor(first) | 0xff000000u;
++    uint p1 = packColor(second) | 0xff000000u;
++    uint p2, p3;
++    if (e0 > e1 || bc3 != 0u) {
++        p2 = packColor((2u * first + second + 1u) / 3u) | 0xff000000u;
++        p3 = packColor((first + 2u * second + 1u) / 3u) | 0xff000000u;
++    } else {
++        p2 = packColor((first + second + 1u) >> 1) | 0xff000000u;
++        p3 = 0u;
++    }
++    uvec4 palette = uvec4(p0, p1, p2, p3);
++    uint alpha0 = 0u, alpha1 = 0u;
++    uint alphaLo = 0u, alphaHi = 0u;
++#if !BC3
++    uvec4 row;
++#endif
++    if (bc3 != 0u) {
++        uint lo = words[src], hi = words[src + 1u];
++        alpha0 = lo & 255u;
++        alpha1 = (lo >> 8) & 255u;
++        alphaLo = (lo >> 16) | (hi << 16);
++        alphaHi = hi >> 16;
++    }
++    for (uint i = 0; i < 16; ++i) {
++        uint value = palette[colorIndices & 3u];
++        colorIndices >>= 2;
++        if (bc3 != 0u) {
++            uint k = alphaLo & 7u;
++            alphaLo = (alphaLo >> 3) | (alphaHi << 29);
++            alphaHi >>= 3;
++            uint a;
++            if (mode == 2u) a = ((words[src + i / 8u] >> (4u * (i & 7u))) & 15u) * 17u;
++            else if (k < 2u) a = k == 0u ? alpha0 : alpha1;
++            else if (alpha0 > alpha1) a = ((8u-k)*alpha0 + (k-1u)*alpha1 + 1u) / 7u;
++            else if (k < 6u) a = ((6u-k)*alpha0 + (k-1u)*alpha1 + 1u) / 5u;
++            else a = k == 6u ? 0u : 255u;
++            value = (value & 0x00ffffffu) | (a << 24);
++        }
++        uvec2 pos = block * 4u + uvec2(i & 3u, i >> 2);
++#if BC3
++        pixels[(slice * height + pos.y) * width + pos.x] = value;
++#else
++        row[i & 3u] = value;
++        if ((i & 3u) == 3u)
++            rows[(slice * height + pos.y) * cols + block.x] = row;
++#endif
++    }
++}
+diff --git a/libs/vkd3d/shaders/vpp_decode_bc3.comp b/libs/vkd3d/shaders/vpp_decode_bc3.comp
+new file mode 100644
+--- /dev/null
++++ b/libs/vkd3d/shaders/vpp_decode_bc3.comp
+@@ -0,0 +1,85 @@
++#version 450
++#define BC3 1
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0, std430) readonly buffer Blocks { uint words[]; };
++#if BC3
++layout(set = 0, binding = 1, std430) writeonly buffer Pixels { uint pixels[]; };
++#else
++layout(set = 0, binding = 1, std430) writeonly buffer Pixels { uvec4 rows[]; };
++#endif
++layout(push_constant) uniform Params { uint width; uint height; uint mode; uint sourceWord; uint rowWords; uint sliceWords; uint depth; };
++
++uvec3 unpack565(uint v) {
++    return uvec3((v >> 11) & 31u, (v >> 5) & 63u, v & 31u);
++}
++
++uint packColor(uvec3 c) {
++    return c.r | (c.g << 8) | (c.b << 16);
++}
++
++void main() {
++    const uint bc3 = BC3;
++    uvec2 block = gl_GlobalInvocationID.xy;
++    uint slice = gl_GlobalInvocationID.z;
++    if (slice >= depth) return;
++    uint cols = width / 4u;
++    if (block.x >= cols || block.y >= height / 4u)
++        return;
++    uint src = sourceWord + slice * sliceWords + block.y * rowWords + block.x * (2u + 2u * bc3);
++    uint colorWord = words[src + 2u * bc3];
++    uint colorIndices = words[src + 2u * bc3 + 1u];
++    uint e0 = colorWord & 65535u;
++    uint e1 = colorWord >> 16;
++    uvec3 c0 = unpack565(e0);
++    uvec3 c1 = unpack565(e1);
++    // Match the integer rounding of the vendored bcdec reference.
++    uvec3 first = (c0 * uvec3(527, 259, 527) + uvec3(23, 33, 23)) >> 6;
++    uvec3 second = (c1 * uvec3(527, 259, 527) + uvec3(23, 33, 23)) >> 6;
++    uint p0 = packColor(first) | 0xff000000u;
++    uint p1 = packColor(second) | 0xff000000u;
++    uint p2, p3;
++    if (e0 > e1 || bc3 != 0u) {
++        p2 = packColor((2u * first + second + 1u) / 3u) | 0xff000000u;
++        p3 = packColor((first + 2u * second + 1u) / 3u) | 0xff000000u;
++    } else {
++        p2 = packColor((first + second + 1u) >> 1) | 0xff000000u;
++        p3 = 0u;
++    }
++    uvec4 palette = uvec4(p0, p1, p2, p3);
++    uint alpha0 = 0u, alpha1 = 0u;
++    uint alphaLo = 0u, alphaHi = 0u;
++#if !BC3
++    uvec4 row;
++#endif
++    if (bc3 != 0u) {
++        uint lo = words[src], hi = words[src + 1u];
++        alpha0 = lo & 255u;
++        alpha1 = (lo >> 8) & 255u;
++        alphaLo = (lo >> 16) | (hi << 16);
++        alphaHi = hi >> 16;
++    }
++    for (uint i = 0; i < 16; ++i) {
++        uint value = palette[colorIndices & 3u];
++        colorIndices >>= 2;
++        if (bc3 != 0u) {
++            uint k = alphaLo & 7u;
++            alphaLo = (alphaLo >> 3) | (alphaHi << 29);
++            alphaHi >>= 3;
++            uint a;
++            if (mode == 2u) a = ((words[src + i / 8u] >> (4u * (i & 7u))) & 15u) * 17u;
++            else if (k < 2u) a = k == 0u ? alpha0 : alpha1;
++            else if (alpha0 > alpha1) a = ((8u-k)*alpha0 + (k-1u)*alpha1 + 1u) / 7u;
++            else if (k < 6u) a = ((6u-k)*alpha0 + (k-1u)*alpha1 + 1u) / 5u;
++            else a = k == 6u ? 0u : 255u;
++            value = (value & 0x00ffffffu) | (a << 24);
++        }
++        uvec2 pos = block * 4u + uvec2(i & 3u, i >> 2);
++#if BC3
++        pixels[(slice * height + pos.y) * width + pos.x] = value;
++#else
++        row[i & 3u] = value;
++        if ((i & 3u) == 3u)
++            rows[(slice * height + pos.y) * cols + block.x] = row;
++#endif
++    }
++}
+diff --git a/libs/vkd3d/shaders/vpp_decode_bc6.comp b/libs/vkd3d/shaders/vpp_decode_bc6.comp
+new file mode 100644
+--- /dev/null
++++ b/libs/vkd3d/shaders/vpp_decode_bc6.comp
+@@ -0,0 +1,482 @@
++#version 450
++// SPDX-License-Identifier: Unlicense
++// BPTC endpoint layouts and shapeIndex assignments from Sergii Kudlai's bcdec.
++// One invocation decodes a 4x4 block. The output row pitch includes edge padding.
++layout(local_size_x=8,local_size_y=8) in;
++layout(binding=0,std430) readonly buffer Source { uint words[]; };
++layout(binding=1,std430) writeonly buffer Destination { uint pixels[]; };
++layout(push_constant) uniform Geometry { uint width; uint height; uint formatFlags; uint sourceWord; uint rowWords; uint sliceWords; uint depth; };
++uvec4 blockBits;
++int cursor;
++int readBits(int count) {
++    int word = cursor >> 5, shift = cursor & 31;
++    uint value = blockBits[word] >> shift;
++    if (shift + count > 32) value |= blockBits[word + 1] << (32 - shift);
++    cursor += count;
++    return int(value & ((1u << count) - 1u));
++}
++uint pixelOffset(int texel) {
++    uvec2 xy = gl_GlobalInvocationID.xy * 4u + uvec2(texel & 3, texel >> 2);
++    return (gl_GlobalInvocationID.z * height + xy.y) * width + xy.x;
++}
++int weight(int bits, int index) {
++    const int w2[4] = int[](0,21,43,64);
++    const int w3[8] = int[](0,9,18,27,37,46,55,64);
++    const int w4[16] = int[](0,4,9,13,17,21,26,30,34,38,43,47,51,55,60,64);
++    if (bits == 2) return w2[index];
++    if (bits == 3) return w3[index];
++    return w4[index];
++}
++const uvec2 partitionMap[32] = uvec2[](
++    uvec2(0x50505050u, 0x8001u), uvec2(0x40404040u, 0x8001u), uvec2(0x54545454u, 0x8001u),
++    uvec2(0x54505040u, 0x8001u), uvec2(0x50404000u, 0x8001u), uvec2(0x55545450u, 0x8001u),
++    uvec2(0x55545040u, 0x8001u), uvec2(0x54504000u, 0x8001u), uvec2(0x50400000u, 0x8001u),
++    uvec2(0x55555450u, 0x8001u), uvec2(0x55544000u, 0x8001u), uvec2(0x54400000u, 0x8001u),
++    uvec2(0x55555440u, 0x8001u), uvec2(0x55550000u, 0x8001u), uvec2(0x55555500u, 0x8001u),
++    uvec2(0x55000000u, 0x8001u), uvec2(0x55150100u, 0x8001u), uvec2(0x00004054u, 0x0005u),
++    uvec2(0x15010000u, 0x0101u), uvec2(0x00405054u, 0x0005u), uvec2(0x00004050u, 0x0005u),
++    uvec2(0x15050100u, 0x0101u), uvec2(0x05010000u, 0x0101u), uvec2(0x40505054u, 0x8001u),
++    uvec2(0x00404050u, 0x0005u), uvec2(0x05010100u, 0x0101u), uvec2(0x14141414u, 0x0005u),
++    uvec2(0x05141450u, 0x0005u), uvec2(0x01155440u, 0x0101u), uvec2(0x00555500u, 0x0101u),
++    uvec2(0x15014054u, 0x0005u), uvec2(0x05414150u, 0x0005u)
++);
++const ivec4 precisions[14]=ivec4[](
++    ivec4(10,5,5,5),
++    ivec4(7,6,6,6),
++    ivec4(11,5,4,4),
++    ivec4(11,4,5,4),
++    ivec4(11,4,4,5),
++    ivec4(9,5,5,5),
++    ivec4(8,6,5,5),
++    ivec4(8,5,6,5),
++    ivec4(8,5,5,6),
++    ivec4(6,6,6,6),
++    ivec4(10,10,10,10),
++    ivec4(11,9,9,9),
++    ivec4(12,8,8,8),
++    ivec4(16,4,4,4)
++);
++int unquantize(int v,int bits,bool signedFormat) {
++    if (!signedFormat) {
++        if (bits>=15 || v==0) return v;
++        return v==((1<<bits)-1) ? 65535 : ((v<<16)+32768)>>bits;
++    }
++    if (bits>=16 || v==0) return v;
++    int a=abs(v);
++    int result=a>=((1<<(bits-1))-1) ? 32767 : ((a<<15)+16384)>>(bits-1);
++    return v<0 ? -result : result;
++}
++uint toHalfBits(int v, bool signedFormat) {
++    if (!signedFormat) return uint(v*31)>>6;
++    uint magnitude=uint(abs(v)*31)>>5;
++    return (v<0 && magnitude!=0u ? 32768u : 0u) | magnitude;
++}
++void main() {
++    uvec2 block = gl_GlobalInvocationID.xy;
++    uint slice = gl_GlobalInvocationID.z;
++    if (slice >= depth) return;
++    if (any(greaterThanEqual(block, uvec2(width, height) / 4u))) return;
++    uint at = sourceWord + slice * sliceWords + block.y * rowWords + 4u * block.x;
++    blockBits = uvec4(words[at], words[at + 1u], words[at + 2u], words[at + 3u]);
++    cursor = 0;
++    int mode=readBits(2);
++    if (mode>1) mode |= readBits(3)<<2;
++    int shapeIndex=0;
++    ivec3 ep[4];
++    for (int e=0;e<4;e++) ep[e]=ivec3(0);
++    switch (mode) {
++        /* mode 1 */
++        case 0: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 75 bits (10.555, 10.555, 10.555) */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(5);        /* rx[4:0] */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(5);        /* gx[4:0] */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(5);        /* bx[4:0] */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(5);        /* ry[4:0] */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[3].r |= readBits(5);        /* rz[4:0] */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 0;
++        } break;
++
++        /* mode 2 */
++        case 1: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 75 bits (7666, 7666, 7666) */
++            ep[2].g |= readBits(1) << 5;       /* gy[5]   */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[3].g |= readBits(1) << 5;       /* gz[5]   */
++            ep[0].r |= readBits(7);        /* rw[6:0] */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[0].g |= readBits(7);        /* gw[6:0] */
++            ep[2].b |= readBits(1) << 5;       /* by[5]   */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[0].b |= readBits(7);        /* bw[6:0] */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            ep[3].b |= readBits(1) << 5;       /* bz[5]   */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[1].r |= readBits(6);        /* rx[5:0] */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(6);        /* gx[5:0] */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(6);        /* bx[5:0] */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(6);        /* ry[5:0] */
++            ep[3].r |= readBits(6);        /* rz[5:0] */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 1;
++        } break;
++
++        /* mode 3 */
++        case 2: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (11.555, 11.444, 11.444) */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(5);        /* rx[4:0] */
++            ep[0].r |= readBits(1) << 10;      /* rw[10]  */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(4);        /* gx[3:0] */
++            ep[0].g |= readBits(1) << 10;      /* gw[10]  */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(4);        /* bx[3:0] */
++            ep[0].b |= readBits(1) << 10;      /* bw[10]  */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(5);        /* ry[4:0] */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[3].r |= readBits(5);        /* rz[4:0] */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 2;
++        } break;
++
++        /* mode 4 */
++        case 6: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (11.444, 11.555, 11.444) */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(4);        /* rx[3:0] */
++            ep[0].r |= readBits(1) << 10;      /* rw[10]  */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(5);        /* gx[4:0] */
++            ep[0].g |= readBits(1) << 10;      /* gw[10]  */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(4);        /* bx[3:0] */
++            ep[0].b |= readBits(1) << 10;      /* bw[10]  */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(4);        /* ry[3:0] */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[3].r |= readBits(4);        /* rz[3:0] */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 3;
++        } break;
++
++        /* mode 5 */
++        case 10: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (11.444, 11.444, 11.555) */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(4);        /* rx[3:0] */
++            ep[0].r |= readBits(1) << 10;      /* rw[10]  */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(4);        /* gx[3:0] */
++            ep[0].g |= readBits(1) << 10;      /* gw[10]  */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(5);        /* bx[4:0] */
++            ep[0].b |= readBits(1) << 10;      /* bw[10]  */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(4);        /* ry[3:0] */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[3].r |= readBits(4);        /* rz[3:0] */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 4;
++        } break;
++
++        /* mode 6 */
++        case 14: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (9555, 9555, 9555) */
++            ep[0].r |= readBits(9);        /* rw[8:0] */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[0].g |= readBits(9);        /* gw[8:0] */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[0].b |= readBits(9);        /* bw[8:0] */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[1].r |= readBits(5);        /* rx[4:0] */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(5);        /* gx[4:0] */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].g |= readBits(4);        /* gx[3:0] */
++            ep[1].b |= readBits(5);        /* bx[4:0] */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(5);        /* ry[4:0] */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[3].r |= readBits(5);        /* rz[4:0] */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 5;
++        } break;
++
++        /* mode 7 */
++        case 18: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (8666, 8555, 8555) */
++            ep[0].r |= readBits(8);        /* rw[7:0] */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[0].g |= readBits(8);        /* gw[7:0] */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[0].b |= readBits(8);        /* bw[7:0] */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[1].r |= readBits(6);        /* rx[5:0] */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(5);        /* gx[4:0] */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(5);        /* bx[4:0] */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(6);        /* ry[5:0] */
++            ep[3].r |= readBits(6);        /* rz[5:0] */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 6;
++        } break;
++
++        /* mode 8 */
++        case 22: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (8555, 8666, 8555) */
++            ep[0].r |= readBits(8);        /* rw[7:0] */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[0].g |= readBits(8);        /* gw[7:0] */
++            ep[2].g |= readBits(1) << 5;       /* gy[5]   */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[0].b |= readBits(8);        /* bw[7:0] */
++            ep[3].g |= readBits(1) << 5;       /* gz[5]   */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[1].r |= readBits(5);        /* rx[4:0] */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(6);        /* gx[5:0] */
++            ep[3].g |= readBits(4);        /* zx[3:0] */
++            ep[1].b |= readBits(5);        /* bx[4:0] */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(5);        /* ry[4:0] */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[3].r |= readBits(5);        /* rz[4:0] */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 7;
++        } break;
++
++        /* mode 9 */
++        case 26: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (8555, 8555, 8666) */
++            ep[0].r |= readBits(8);        /* rw[7:0] */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[0].g |= readBits(8);        /* gw[7:0] */
++            ep[2].b |= readBits(1) << 5;       /* by[5]   */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[0].b |= readBits(8);        /* bw[7:0] */
++            ep[3].b |= readBits(1) << 5;       /* bz[5]   */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[1].r |= readBits(5);        /* bw[4:0] */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(5);        /* gx[4:0] */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(6);        /* bx[5:0] */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(5);        /* ry[4:0] */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[3].r |= readBits(5);        /* rz[4:0] */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 8;
++        } break;
++
++        /* mode 10 */
++        case 30: {
++            /* Partitition indices: 46 bits
++               Partition: 5 bits
++               Color Endpoints: 72 bits (6666, 6666, 6666) */
++            ep[0].r |= readBits(6);        /* rw[5:0] */
++            ep[3].g |= readBits(1) << 4;       /* gz[4]   */
++            ep[3].b |= readBits(1);            /* bz[0]   */
++            ep[3].b |= readBits(1) << 1;       /* bz[1]   */
++            ep[2].b |= readBits(1) << 4;       /* by[4]   */
++            ep[0].g |= readBits(6);        /* gw[5:0] */
++            ep[2].g |= readBits(1) << 5;       /* gy[5]   */
++            ep[2].b |= readBits(1) << 5;       /* by[5]   */
++            ep[3].b |= readBits(1) << 2;       /* bz[2]   */
++            ep[2].g |= readBits(1) << 4;       /* gy[4]   */
++            ep[0].b |= readBits(6);        /* bw[5:0] */
++            ep[3].g |= readBits(1) << 5;       /* gz[5]   */
++            ep[3].b |= readBits(1) << 3;       /* bz[3]   */
++            ep[3].b |= readBits(1) << 5;       /* bz[5]   */
++            ep[3].b |= readBits(1) << 4;       /* bz[4]   */
++            ep[1].r |= readBits(6);        /* rx[5:0] */
++            ep[2].g |= readBits(4);        /* gy[3:0] */
++            ep[1].g |= readBits(6);        /* gx[5:0] */
++            ep[3].g |= readBits(4);        /* gz[3:0] */
++            ep[1].b |= readBits(6);        /* bx[5:0] */
++            ep[2].b |= readBits(4);        /* by[3:0] */
++            ep[2].r |= readBits(6);        /* ry[5:0] */
++            ep[3].r |= readBits(6);        /* rz[5:0] */
++            shapeIndex = readBits(5);    /* d[4:0]  */
++            mode = 9;
++        } break;
++
++        /* mode 11 */
++        case 3: {
++            /* Partitition indices: 63 bits
++               Partition: 0 bits
++               Color Endpoints: 60 bits (10.10, 10.10, 10.10) */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(10);       /* rx[9:0] */
++            ep[1].g |= readBits(10);       /* gx[9:0] */
++            ep[1].b |= readBits(10);       /* bx[9:0] */
++            mode = 10;
++        } break;
++
++        /* mode 12 */
++        case 7: {
++            /* Partitition indices: 63 bits
++               Partition: 0 bits
++               Color Endpoints: 60 bits (11.9, 11.9, 11.9) */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(9);        /* rx[8:0] */
++            ep[0].r |= readBits(1) << 10;      /* rw[10]  */
++            ep[1].g |= readBits(9);        /* gx[8:0] */
++            ep[0].g |= readBits(1) << 10;      /* gw[10]  */
++            ep[1].b |= readBits(9);        /* bx[8:0] */
++            ep[0].b |= readBits(1) << 10;      /* bw[10]  */
++            mode = 11;
++        } break;
++
++        /* mode 13 */
++        case 11: {
++            /* Partitition indices: 63 bits
++               Partition: 0 bits
++               Color Endpoints: 60 bits (12.8, 12.8, 12.8) */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(8);        /* rx[7:0] */
++            ep[0].r |= int(bitfieldReverse(uint(readBits(2))) >> (32-2)) << 10;/* rx[10:11] */
++            ep[1].g |= readBits(8);        /* gx[7:0] */
++            ep[0].g |= int(bitfieldReverse(uint(readBits(2))) >> (32-2)) << 10;/* gx[10:11] */
++            ep[1].b |= readBits(8);        /* bx[7:0] */
++            ep[0].b |= int(bitfieldReverse(uint(readBits(2))) >> (32-2)) << 10;/* bx[10:11] */
++            mode = 12;
++        } break;
++
++        /* mode 14 */
++        case 15: {
++            /* Partitition indices: 63 bits
++               Partition: 0 bits
++               Color Endpoints: 60 bits (16.4, 16.4, 16.4) */
++            ep[0].r |= readBits(10);       /* rw[9:0] */
++            ep[0].g |= readBits(10);       /* gw[9:0] */
++            ep[0].b |= readBits(10);       /* bw[9:0] */
++            ep[1].r |= readBits(4);        /* rx[3:0] */
++            ep[0].r |= int(bitfieldReverse(uint(readBits(6))) >> (32-6)) << 10;/* rw[10:15] */
++            ep[1].g |= readBits(4);        /* gx[3:0] */
++            ep[0].g |= int(bitfieldReverse(uint(readBits(6))) >> (32-6)) << 10;/* gw[10:15] */
++            ep[1].b |= readBits(4);        /* bx[3:0] */
++            ep[0].b |= int(bitfieldReverse(uint(readBits(6))) >> (32-6)) << 10;/* bw[10:15] */
++            mode = 13;
++        } break;
++
++        default:
++            for (int t=0;t<16;t++) {
++                uint outPos=2u*pixelOffset(t);
++                pixels[outPos]=0u; pixels[outPos+1u]=0x3c000000u;
++            }
++            return;
++    }
++    bool signedFormat = formatFlags!=0u;
++    int subsets = mode>=10 ? 1 : 2;
++    ivec4 precisionBits=precisions[mode];
++    int bits=precisionBits.x;
++    if (signedFormat) ep[0]=bitfieldExtract(ep[0],0,bits);
++    for (int e=1;e<2*subsets;e++) {
++        for (int ch=0;ch<3;ch++) {
++            int v=ep[e][ch];
++            if ((mode!=9 && mode!=10) || signedFormat)
++                v=bitfieldExtract(v,0,precisionBits[1+ch]);
++            if (mode!=9 && mode!=10) {
++                v=(v+ep[0][ch])&((1<<bits)-1);
++                if (signedFormat) v=bitfieldExtract(v,0,bits);
++            }
++            ep[e][ch]=v;
++        }
++    }
++    for (int e=0;e<2*subsets;e++)
++        for (int ch=0;ch<3;ch++) ep[e][ch]=unquantize(ep[e][ch],bits,signedFormat);
++    uvec2 shape=subsets==1 ? uvec2(0,1) : partitionMap[shapeIndex];
++    int indexBits=subsets==1 ? 4 : 3;
++    for (int t=0;t<16;t++) {
++        int e=int((shape.x>>(2*t))&3u)*2;
++        int w=weight(indexBits,readBits(indexBits-int((shape.y>>t)&1u)));
++        ivec3 color=(ep[e]*(64-w)+ep[e+1]*w+32)>>6;
++        uint outPos=2u*pixelOffset(t);
++        pixels[outPos]=toHalfBits(color.r,signedFormat) | (toHalfBits(color.g,signedFormat)<<16);
++        pixels[outPos+1u]=toHalfBits(color.b,signedFormat) | 0x3c000000u;
++    }
++}
+diff --git a/libs/vkd3d/shaders/vpp_decode_bc7.comp b/libs/vkd3d/shaders/vpp_decode_bc7.comp
+new file mode 100644
+--- /dev/null
++++ b/libs/vkd3d/shaders/vpp_decode_bc7.comp
+@@ -0,0 +1,135 @@
++#version 450
++// SPDX-License-Identifier: Unlicense
++// BPTC endpoint layouts and shapeIndex assignments from Sergii Kudlai's bcdec.
++// One invocation decodes a 4x4 block. The output row pitch includes edge padding.
++layout(local_size_x=8,local_size_y=8) in;
++layout(binding=0,std430) readonly buffer Source { uint words[]; };
++layout(binding=1,std430) writeonly buffer Destination { uint pixels[]; };
++layout(push_constant) uniform Geometry { uint width; uint height; uint formatFlags; uint sourceWord; uint rowWords; uint sliceWords; uint depth; };
++uvec4 blockBits;
++int cursor;
++int readBits(int count) {
++    int word = cursor >> 5, shift = cursor & 31;
++    uint value = blockBits[word] >> shift;
++    if (shift + count > 32) value |= blockBits[word + 1] << (32 - shift);
++    cursor += count;
++    return int(value & ((1u << count) - 1u));
++}
++uint pixelOffset(int texel) {
++    uvec2 xy = gl_GlobalInvocationID.xy * 4u + uvec2(texel & 3, texel >> 2);
++    return (gl_GlobalInvocationID.z * height + xy.y) * width + xy.x;
++}
++int weight(int bits, int index) {
++    const int w2[4] = int[](0,21,43,64);
++    const int w3[8] = int[](0,9,18,27,37,46,55,64);
++    const int w4[16] = int[](0,4,9,13,17,21,26,30,34,38,43,47,51,55,60,64);
++    if (bits == 2) return w2[index];
++    if (bits == 3) return w3[index];
++    return w4[index];
++}
++const uvec2 partitionMap[128] = uvec2[](
++    uvec2(0x50505050u, 0x8001u), uvec2(0x40404040u, 0x8001u), uvec2(0x54545454u, 0x8001u),
++    uvec2(0x54505040u, 0x8001u), uvec2(0x50404000u, 0x8001u), uvec2(0x55545450u, 0x8001u),
++    uvec2(0x55545040u, 0x8001u), uvec2(0x54504000u, 0x8001u), uvec2(0x50400000u, 0x8001u),
++    uvec2(0x55555450u, 0x8001u), uvec2(0x55544000u, 0x8001u), uvec2(0x54400000u, 0x8001u),
++    uvec2(0x55555440u, 0x8001u), uvec2(0x55550000u, 0x8001u), uvec2(0x55555500u, 0x8001u),
++    uvec2(0x55000000u, 0x8001u), uvec2(0x55150100u, 0x8001u), uvec2(0x00004054u, 0x0005u),
++    uvec2(0x15010000u, 0x0101u), uvec2(0x00405054u, 0x0005u), uvec2(0x00004050u, 0x0005u),
++    uvec2(0x15050100u, 0x0101u), uvec2(0x05010000u, 0x0101u), uvec2(0x40505054u, 0x8001u),
++    uvec2(0x00404050u, 0x0005u), uvec2(0x05010100u, 0x0101u), uvec2(0x14141414u, 0x0005u),
++    uvec2(0x05141450u, 0x0005u), uvec2(0x01155440u, 0x0101u), uvec2(0x00555500u, 0x0101u),
++    uvec2(0x15014054u, 0x0005u), uvec2(0x05414150u, 0x0005u), uvec2(0x44444444u, 0x8001u),
++    uvec2(0x55005500u, 0x8001u), uvec2(0x11441144u, 0x0041u), uvec2(0x05055050u, 0x0101u),
++    uvec2(0x05500550u, 0x0005u), uvec2(0x11114444u, 0x0101u), uvec2(0x41144114u, 0x8001u),
++    uvec2(0x44111144u, 0x8001u), uvec2(0x15055054u, 0x0005u), uvec2(0x01055040u, 0x0101u),
++    uvec2(0x05041050u, 0x0005u), uvec2(0x05455150u, 0x0005u), uvec2(0x14414114u, 0x0005u),
++    uvec2(0x50050550u, 0x8001u), uvec2(0x41411414u, 0x8001u), uvec2(0x00141400u, 0x0041u),
++    uvec2(0x00041504u, 0x0041u), uvec2(0x00105410u, 0x0005u), uvec2(0x10541000u, 0x0041u),
++    uvec2(0x04150400u, 0x0101u), uvec2(0x50410514u, 0x8001u), uvec2(0x41051450u, 0x8001u),
++    uvec2(0x05415014u, 0x0005u), uvec2(0x14054150u, 0x0005u), uvec2(0x41050514u, 0x8001u),
++    uvec2(0x41505014u, 0x8001u), uvec2(0x40011554u, 0x8001u), uvec2(0x54150140u, 0x8001u),
++    uvec2(0x50505500u, 0x8001u), uvec2(0x00555050u, 0x0005u), uvec2(0x15151010u, 0x0005u),
++    uvec2(0x54540404u, 0x8001u), uvec2(0xaa685050u, 0x8009u), uvec2(0x6a5a5040u, 0x0109u),
++    uvec2(0x5a5a4200u, 0x8101u), uvec2(0x5450a0a8u, 0x8009u), uvec2(0xa5a50000u, 0x8101u),
++    uvec2(0xa0a05050u, 0x8009u), uvec2(0x5555a0a0u, 0x8009u), uvec2(0x5a5a5050u, 0x8101u),
++    uvec2(0xaa550000u, 0x8101u), uvec2(0xaa555500u, 0x8101u), uvec2(0xaaaa5500u, 0x8041u),
++    uvec2(0x90909090u, 0x8041u), uvec2(0x94949494u, 0x8041u), uvec2(0xa4a4a4a4u, 0x8021u),
++    uvec2(0xa9a59450u, 0x8009u), uvec2(0x2a0a4250u, 0x0109u), uvec2(0xa5945040u, 0x8009u),
++    uvec2(0x0a425054u, 0x0109u), uvec2(0xa5a5a500u, 0x8101u), uvec2(0x55a0a0a0u, 0x8009u),
++    uvec2(0xa8a85454u, 0x8009u), uvec2(0x6a6a4040u, 0x0109u), uvec2(0xa4a45000u, 0x8041u),
++    uvec2(0x1a1a0500u, 0x0501u), uvec2(0x0050a4a4u, 0x0029u), uvec2(0xaaa59090u, 0x8101u),
++    uvec2(0x14696914u, 0x0141u), uvec2(0x69691400u, 0x0441u), uvec2(0xa08585a0u, 0x8101u),
++    uvec2(0xaa821414u, 0x8021u), uvec2(0x50a4a450u, 0x8401u), uvec2(0x6a5a0200u, 0x8101u),
++    uvec2(0xa9a58000u, 0x8101u), uvec2(0x5090a0a8u, 0x8009u), uvec2(0xa8a09050u, 0x8009u),
++    uvec2(0x24242424u, 0x0421u), uvec2(0x00aa5500u, 0x0441u), uvec2(0x24924924u, 0x0501u),
++    uvec2(0x24499224u, 0x0301u), uvec2(0x50a50a50u, 0x8401u), uvec2(0x500aa550u, 0x8041u),
++    uvec2(0xaaaa4444u, 0x8009u), uvec2(0x66660000u, 0x8101u), uvec2(0xa5a0a5a0u, 0x8021u),
++    uvec2(0x50a050a0u, 0x8009u), uvec2(0x69286928u, 0x8041u), uvec2(0x44aaaa44u, 0x8041u),
++    uvec2(0x66666600u, 0x8101u), uvec2(0xaa444444u, 0x8009u), uvec2(0x54a854a8u, 0x8009u),
++    uvec2(0x95809580u, 0x8021u), uvec2(0x96969600u, 0x8021u), uvec2(0xa85454a8u, 0x8021u),
++    uvec2(0x80959580u, 0x8101u), uvec2(0xaa141414u, 0x8021u), uvec2(0x96960000u, 0x8401u),
++    uvec2(0xaaaa1414u, 0x8021u), uvec2(0xa05050a0u, 0x8401u), uvec2(0xa0a5a5a0u, 0x8101u),
++    uvec2(0x96000000u, 0xa001u), uvec2(0x40804080u, 0x8009u), uvec2(0xa9a8a9a8u, 0x9001u),
++    uvec2(0xaaaaaa44u, 0x8009u), uvec2(0x2a4a5254u, 0x0109u)
++);
++void main() {
++    uvec2 block = gl_GlobalInvocationID.xy;
++    uint slice = gl_GlobalInvocationID.z;
++    if (slice >= depth) return;
++    if (any(greaterThanEqual(block, uvec2(width, height) / 4u))) return;
++    uint at = sourceWord + slice * sliceWords + block.y * rowWords + 4u * block.x;
++    blockBits = uvec4(words[at], words[at + 1u], words[at + 2u], words[at + 3u]);
++    cursor = 0;
++    int mode = findLSB(blockBits.x & 255u);
++    if (mode < 0) {
++        for (int t=0;t<16;t++) pixels[pixelOffset(t)] = 0u;
++        return;
++    }
++    cursor = mode + 1;
++    const int subsetCount[8] = int[](3,2,3,2,1,1,1,2);
++    const int rgbBits[8] = int[](4,6,5,7,5,7,7,5);
++    const int alphaBits[8] = int[](0,0,0,0,6,8,7,5);
++    int subsets = subsetCount[mode];
++    uvec2 shapeIndex = uvec2(0,1);
++    if (subsets > 1)
++        shapeIndex = partitionMap[(subsets-2)*64 + readBits(mode == 0 ? 4 : 6)];
++    int rotation = 0, selection = 0;
++    if (mode == 4 || mode == 5) rotation = readBits(2);
++    if (mode == 4) selection = readBits(1);
++    ivec4 endpoints[6];
++    for (int i=0;i<subsets*2;i++) endpoints[i] = ivec4(0);
++    for (int ch=0;ch<4;ch++) {
++        int bits = ch==3 ? alphaBits[mode] : rgbBits[mode];
++        if (bits>0) for (int e=0;e<subsets*2;e++) endpoints[e][ch]=readBits(bits);
++    }
++    int pbits = (0xcb >> mode) & 1;
++    int pbit=0;
++    for (int e=0;e<subsets*2;e++) {
++        if (pbits != 0) {
++            if (mode != 1 || (e&1)==0) pbit=readBits(1);
++            endpoints[e] = (endpoints[e] << 1) | ivec4(pbit);
++        }
++        for (int ch=0;ch<4;ch++) {
++            int bits = ch==3 ? alphaBits[mode] : rgbBits[mode];
++            if (bits==0) { endpoints[e][ch]=255; continue; }
++            int n=bits+pbits;
++            int val=endpoints[e][ch] << (8-n);
++            endpoints[e][ch]=val | (val >> n);
++        }
++    }
++    int primary = mode<=1 ? 3 : (mode==6 ? 4 : 2);
++    int secondary = mode==4 ? 3 : (mode==5 ? 2 : 0);
++    int weights[16];
++    for (int t=0;t<16;t++)
++        weights[t]=weight(primary,readBits(primary-int((shapeIndex.y>>t)&1u)));
++    for (int t=0;t<16;t++) {
++        int subset=int((shapeIndex.x>>(2*t))&3u);
++        int w0=weights[t], w1=w0;
++        if (secondary>0) w1=weight(secondary,readBits(secondary-int(t==0)));
++        ivec4 w=ivec4(w0,w0,w0,w1);
++        if (selection!=0) w=ivec4(w1,w1,w1,w0);
++        ivec4 rgba=(endpoints[2*subset]*(64-w)+endpoints[2*subset+1]*w+32)>>6;
++        if (rotation!=0) {int a=rgba.w; rgba.w=rgba[rotation-1]; rgba[rotation-1]=a;}
++        pixels[pixelOffset(t)]=uint(rgba.x | (rgba.y<<8) | (rgba.z<<16) | (rgba.w<<24));
++    }
++}
+diff --git a/libs/vkd3d/shaders/vpp_decode_rgtc.comp b/libs/vkd3d/shaders/vpp_decode_rgtc.comp
+new file mode 100644
+--- /dev/null
++++ b/libs/vkd3d/shaders/vpp_decode_rgtc.comp
+@@ -0,0 +1,63 @@
++#version 450
++
++// Each invocation owns one 4x4 block. Four R8 or two RG8 texels
++// share each output word, so adjacent blocks never race on a store.
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0, std430) readonly buffer Blocks { uint words[]; };
++layout(set = 0, binding = 1, std430) writeonly buffer Output { uint pixels[]; };
++layout(push_constant) uniform Params { uint width; uint height; uint mode; uint sourceWord; uint rowWords; uint sliceWords; uint depth; };
++
++uvec4 channelRows(uint offset, bool snorm) {
++    uint lo = words[offset], hi = words[offset + 1u];
++    int a = int(lo & 255u), b = int((lo >> 8) & 255u);
++    if (snorm) {
++        a = max(bitfieldExtract(int(lo), 0, 8), -127);
++        b = max(bitfieldExtract(int(lo), 8, 8), -127);
++    }
++    int bias = snorm ? 0 : 1; // Vendored Wine bcdec uses +1 for UNORM.
++    uint indices = (lo >> 16) | (hi << 16);
++    uint remaining = hi >> 16;
++    uvec4 rows = uvec4(0u);
++    for (uint y = 0u; y < 4u; ++y) {
++        uint packed = 0u;
++        for (uint x = 0u; x < 4u; ++x) {
++            int k = int(indices & 7u);
++            indices = (indices >> 3) | (remaining << 29);
++            remaining >>= 3;
++            int value;
++            if (k < 2) value = k == 0 ? a : b;
++            else if (a > b) value = ((8-k)*a + (k-1)*b + bias) / 7;
++            else if (k < 6) value = ((6-k)*a + (k-1)*b + bias) / 5;
++            else value = k == 6 ? (snorm ? -127 : 0) : (snorm ? 127 : 255);
++            packed |= (uint(value) & 255u) << (8u * x);
++        }
++        rows[y] = packed;
++    }
++    return rows;
++}
++
++void main() {
++    uvec2 block = gl_GlobalInvocationID.xy;
++    uint slice = gl_GlobalInvocationID.z;
++    if (slice >= depth) return;
++    uint cols = width / 4u;
++    if (block.x >= cols || block.y >= height / 4u) return;
++    uint channels = mode & 3u;
++    bool snorm = (mode & 4u) != 0u;
++    uint src = sourceWord + slice * sliceWords + block.y * rowWords + block.x * (2u * channels);
++    uvec4 red = channelRows(src, snorm);
++    uvec4 green;
++    if (channels == 2u) green = channelRows(src + 2u, snorm);
++    for (uint y = 0u; y < 4u; ++y) {
++        uint dst = ((slice * height + 4u * block.y + y) * cols + block.x) * channels;
++        if (channels == 1u) {
++            pixels[dst] = red[y];
++        } else {
++            uint r = red[y], g = green[y];
++            pixels[dst] = (r & 255u) | ((g & 255u) << 8) |
++                          ((r & 0xff00u) << 8) | ((g & 0xff00u) << 16);
++            pixels[dst + 1u] = ((r >> 16) & 255u) | ((g >> 8) & 0xff00u) |
++                               ((r >> 8) & 0xff0000u) | (g & 0xff000000u);
++        }
++    }
++}
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -818,6 +818,7 @@
+     VKD3D_RESOURCE_EXTERNAL               = (1u << 5),
+     VKD3D_RESOURCE_ACCELERATION_STRUCTURE = (1u << 6),
+     VKD3D_RESOURCE_SIMULTANEOUS_ACCESS    = (1u << 7),
++    VKD3D_RESOURCE_BC_DECODED             = (1u << 8),
+ };
+ 
+ struct d3d12_sparse_image_region
+@@ -3036,7 +3037,20 @@
+ #endif
+     VkPipelineCache global_pipeline_cache;
+     uint64_t shader_interface_key;
+-};
++    VkDescriptorSetLayout vpp_bc_set;
++    VkPipelineLayout vpp_bc_layout;
++    VkPipeline vpp_bc_pipelines[5];
++};
++
++struct vpp_bc_format
++{
++    DXGI_FORMAT backing;
++    unsigned int decoder;
++    unsigned int block_words;
++    unsigned int pixel_bytes;
++    unsigned int mode;
++};
++bool vpp_get_bc_format(DXGI_FORMAT format, struct vpp_bc_format *bc);
+ 
+ HRESULT d3d12_device_create(struct vkd3d_instance *instance,
+         const struct vkd3d_device_create_info *create_info, struct d3d12_device **device);

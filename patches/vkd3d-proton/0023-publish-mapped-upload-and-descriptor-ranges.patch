@@ -1,0 +1,221 @@
+From e47adc636ff649aa630bacf1ddd75239ca306f30 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] vkd3d: publish persistent upload and descriptor ranges
+
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -1656,16 +1656,93 @@
+     VK_CALL(vkFlushMappedMemoryRanges(resource->device->vk_device, 1, &mapped_range));
+ }
+ 
++struct vkd3d_mapped_descriptor_ranges {
++    struct vkd3d_mapped_descriptor_ranges *next;
++    struct d3d12_descriptor_heap *heap;
++    VkDeviceSize begin[2], end[2];
++};
++static SRWLOCK mapped_descriptor_ranges_lock = SRWLOCK_INIT;
++static struct vkd3d_mapped_descriptor_ranges *mapped_descriptor_ranges;
++
++static HRESULT vkd3d_track_descriptor_ranges(struct d3d12_descriptor_heap *heap)
++{
++    struct vkd3d_mapped_descriptor_ranges *entry;
++    if (!heap->device_allocation.vk_memory || !vkd3d_winehua_force_coherent_map_sync()) return S_OK;
++    if (!(entry = vkd3d_calloc(1,sizeof(*entry)))) return E_OUTOFMEMORY;
++    entry->heap = heap;
++    AcquireSRWLockExclusive(&mapped_descriptor_ranges_lock);
++    entry->next = mapped_descriptor_ranges;
++    mapped_descriptor_ranges = entry;
++    ReleaseSRWLockExclusive(&mapped_descriptor_ranges_lock);
++    return S_OK;
++}
++
++static void vkd3d_untrack_descriptor_ranges(struct d3d12_descriptor_heap *heap)
++{
++    struct vkd3d_mapped_descriptor_ranges **pp, *entry;
++    AcquireSRWLockExclusive(&mapped_descriptor_ranges_lock);
++    for (pp=&mapped_descriptor_ranges; (entry=*pp); pp=&entry->next)
++        if (entry->heap == heap) {
++            *pp=entry->next;
++            vkd3d_free(entry);
++            break;
++        }
++    ReleaseSRWLockExclusive(&mapped_descriptor_ranges_lock);
++}
++
++static void vkd3d_mark_descriptor_range(struct d3d12_descriptor_heap *heap, unsigned int region,
++        size_t first, size_t count)
++{
++    struct vkd3d_mapped_descriptor_ranges *entry;
++    VkDeviceSize size, start, end;
++    struct vkd3d_host_visible_buffer_range *range;
++    if (!heap->device_allocation.vk_memory || !count) return;
++    range = region ? &heap->buffer_ranges : &heap->raw_va_aux_buffer;
++    size = region ? sizeof(struct vkd3d_bound_buffer_range) : sizeof(VkDeviceAddress);
++    start = range->descriptor.offset + first * size;
++    end = start + count * size;
++    AcquireSRWLockExclusive(&mapped_descriptor_ranges_lock);
++    for (entry=mapped_descriptor_ranges;entry;entry=entry->next)
++        if (entry->heap==heap) {
++            entry->begin[region] = entry->end[region] ? min(entry->begin[region],start) : start;
++            entry->end[region] = max(entry->end[region],end);
++            break;
++        }
++    ReleaseSRWLockExclusive(&mapped_descriptor_ranges_lock);
++}
++
++static void vkd3d_publish_descriptor_ranges(struct d3d12_device *device)
++{
++    const struct vkd3d_vk_device_procs *vk_procs=&device->vk_procs;
++    const VkDeviceSize atom=device->device_info.properties2.properties.limits.nonCoherentAtomSize;
++    struct vkd3d_mapped_descriptor_ranges *entry;
++    AcquireSRWLockExclusive(&mapped_descriptor_ranges_lock);
++    for (entry=mapped_descriptor_ranges;entry;entry=entry->next) {
++        VkMappedMemoryRange ranges[2];
++        unsigned int i, n=0;
++        struct d3d12_descriptor_heap *heap=entry->heap;
++        if (heap->device!=device) continue;
++        for (i=0;i<2;i++) {
++            VkDeviceSize b=entry->begin[i]&~(atom-1), e=min(align(entry->end[i],atom),heap->device_allocation.size);
++            if (!entry->end[i] || e<=b) continue;
++            ranges[n++]=(VkMappedMemoryRange){VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,NULL,heap->device_allocation.vk_memory,b,e-b};
++        }
++        if (n && VK_CALL(vkFlushMappedMemoryRanges(device->vk_device,n,ranges))==VK_SUCCESS) {
++            entry->end[0]=entry->end[1]=0;
++        }
++    }
++    ReleaseSRWLockExclusive(&mapped_descriptor_ranges_lock);
++}
++
+ void vkd3d_winehua_flush_mapped_upload_buffers(struct d3d12_device *device)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+-    /* Persistent CBs stay mapped. Flush D3D12 Width, never the parent
+-     * 8–16 MiB slab. 4 MiB covers gears (~100 B) and SingleGpu (2.5 MiB). */
+-    const UINT64 max_upload_width = 4ull * 1024ull * 1024ull;
++    /* Publish the written resource range, including uploads that remain mapped. */
+     VkMappedMemoryRange stack_ranges[64];
+     VkMappedMemoryRange *ranges = stack_ranges;
+     struct d3d12_resource *resource;
+     unsigned int count = 0, n = 0;
++    vkd3d_publish_descriptor_ranges(device);
+ 
+     if (!vkd3d_winehua_force_coherent_map_sync())
+         return;
+@@ -1674,8 +1751,7 @@
+     LIST_FOR_EACH_ENTRY(resource, &device->winehua_mapped_uploads,
+             struct d3d12_resource, winehua_mapped_entry)
+     {
+-        if (d3d12_resource_is_buffer(resource) && resource->desc.Width
+-                && resource->desc.Width <= max_upload_width)
++        if (d3d12_resource_is_buffer(resource) && resource->desc.Width)
+             n++;
+     }
+     if (n > ARRAY_SIZE(stack_ranges))
+@@ -1688,8 +1764,7 @@
+             D3D12_RANGE write_intent_range = {0, 1};
+             VkMappedMemoryRange mapped_range;
+ 
+-            if (!d3d12_resource_is_buffer(resource) || !resource->desc.Width
+-                    || resource->desc.Width > max_upload_width)
++            if (!d3d12_resource_is_buffer(resource) || !resource->desc.Width)
+                 continue;
+             write_intent_range.End = (SIZE_T)resource->desc.Width;
+             if (!d3d12_resource_get_mapped_memory_range(resource, 0,
+@@ -3530,7 +3605,7 @@
+         {
+             const VkDeviceAddress *src_vas = src.heap->raw_va_aux_buffer.host_ptr;
+             VkDeviceAddress *dst_vas = dst.heap->raw_va_aux_buffer.host_ptr;
+-            dst_vas[dst.offset] = src_vas[src.offset];
++            { dst_vas[dst.offset] = src_vas[src.offset]; vkd3d_mark_descriptor_range(dst.heap,0,dst.offset,1); }
+         }
+         else
+         {
+@@ -3557,7 +3632,7 @@
+     {
+         const struct vkd3d_bound_buffer_range *src_buffer_ranges = src.heap->buffer_ranges.host_ptr;
+         struct vkd3d_bound_buffer_range *dst_buffer_ranges = dst.heap->buffer_ranges.host_ptr;
+-        dst_buffer_ranges[dst.offset] = src_buffer_ranges[src.offset];
++        { dst_buffer_ranges[dst.offset] = src_buffer_ranges[src.offset]; vkd3d_mark_descriptor_range(dst.heap,1,dst.offset,1); }
+     }
+ 
+     *dst.types = *src.types;
+@@ -3622,7 +3697,7 @@
+         {
+             const VkDeviceAddress *src_vas = src.heap->raw_va_aux_buffer.host_ptr;
+             VkDeviceAddress *dst_vas = dst.heap->raw_va_aux_buffer.host_ptr;
+-            memcpy(dst_vas + dst.offset, src_vas + src.offset, sizeof(*dst_vas) * count);
++            { memcpy(dst_vas + dst.offset, src_vas + src.offset, sizeof(*dst_vas) * count); vkd3d_mark_descriptor_range(dst.heap,0,dst.offset,count); }
+         }
+         else
+         {
+@@ -3644,7 +3719,7 @@
+         {
+             const struct vkd3d_bound_buffer_range *src_ranges = src.heap->buffer_ranges.host_ptr;
+             struct vkd3d_bound_buffer_range *dst_ranges = dst.heap->buffer_ranges.host_ptr;
+-            memcpy(dst_ranges + dst.offset, src_ranges + src.offset, sizeof(*dst_ranges) * count);
++            { memcpy(dst_ranges + dst.offset, src_ranges + src.offset, sizeof(*dst_ranges) * count); vkd3d_mark_descriptor_range(dst.heap,1,dst.offset,count); }
+         }
+     }
+ 
+@@ -4196,7 +4271,7 @@
+ 
+     va = desc.heap->raw_va_aux_buffer.host_ptr;
+     if (va)
+-        va[offset] = 0;
++        { va[offset] = 0; vkd3d_mark_descriptor_range(desc.heap,0,offset,1); }
+ 
+     /* Notify descriptor QA that we have a universal null descriptor. */
+     vkd3d_descriptor_debug_write_descriptor(desc.heap->descriptor_heap_info.host_ptr,
+@@ -4439,7 +4514,7 @@
+             /* We implement this as a raw VA in the aux buffer. */
+             VkDeviceAddress *raw_addresses = d.heap->raw_va_aux_buffer.host_ptr;
+             uint32_t descriptor_index = d.offset;
+-            raw_addresses[descriptor_index] = desc->RaytracingAccelerationStructure.Location;
++            { raw_addresses[descriptor_index] = desc->RaytracingAccelerationStructure.Location; vkd3d_mark_descriptor_range(d.heap,0,descriptor_index,1); }
+             d.types->flags = VKD3D_DESCRIPTOR_FLAG_RAW_VA_AUX_BUFFER |
+                     VKD3D_DESCRIPTOR_FLAG_NON_NULL;
+             d.types->set_info_mask = 0;
+@@ -4556,7 +4631,7 @@
+     if (d.types->flags & VKD3D_DESCRIPTOR_FLAG_BUFFER_OFFSET)
+     {
+         struct vkd3d_bound_buffer_range *buffer_ranges = d.heap->buffer_ranges.host_ptr;
+-        buffer_ranges[d.offset] = bound_range;
++        { buffer_ranges[d.offset] = bound_range; vkd3d_mark_descriptor_range(d.heap,1,d.offset,1); }
+     }
+ 
+     if (mutable_uses_single_descriptor)
+@@ -4904,7 +4979,7 @@
+     if (d.types->flags & VKD3D_DESCRIPTOR_FLAG_BUFFER_OFFSET)
+     {
+         struct vkd3d_bound_buffer_range *buffer_ranges = d.heap->buffer_ranges.host_ptr;
+-        buffer_ranges[d.offset] = bound_range;
++        { buffer_ranges[d.offset] = bound_range; vkd3d_mark_descriptor_range(d.heap,1,d.offset,1); }
+     }
+ 
+     if (mutable_uses_single_descriptor)
+@@ -4943,7 +5018,7 @@
+     {
+         VkDeviceAddress *counter_addresses = d.heap->raw_va_aux_buffer.host_ptr;
+         uint32_t descriptor_index = d.offset;
+-        counter_addresses[descriptor_index] = uav_counter_address;
++        { counter_addresses[descriptor_index] = uav_counter_address; vkd3d_mark_descriptor_range(d.heap,0,descriptor_index,1); }
+     }
+     else
+     {
+@@ -6031,6 +6106,8 @@
+ 
+     offset = 0;
+ 
++    if (FAILED(hr = vkd3d_track_descriptor_ranges(descriptor_heap)))
++        return hr;
+     d3d12_descriptor_heap_get_buffer_range(descriptor_heap, &offset, raw_va_buffer_size, &descriptor_heap->raw_va_aux_buffer);
+     d3d12_descriptor_heap_get_buffer_range(descriptor_heap, &offset, offset_buffer_size, &descriptor_heap->buffer_ranges);
+ #ifdef VKD3D_ENABLE_DESCRIPTOR_QA
+@@ -6389,6 +6466,7 @@
+ 
+ void d3d12_descriptor_heap_cleanup(struct d3d12_descriptor_heap *descriptor_heap)
+ {
++    vkd3d_untrack_descriptor_ranges(descriptor_heap);
+     const struct vkd3d_vk_device_procs *vk_procs = &descriptor_heap->device->vk_procs;
+     struct d3d12_device *device = descriptor_heap->device;
+ 

@@ -767,6 +767,18 @@
       {
         "path": "patches/vkd3d-proton/0021-select-compatible-direct-surface-format.patch",
         "sha256": "f2f28dfd8ef050f3d846dff650b7ee573e785b940aba621921ed8f52a5b89173"
+      },
+      {
+        "path": "patches/vkd3d-proton/0022-virtualize-direct-resource-descriptor-heaps.patch",
+        "sha256": "ad368f8501aec3554f5827726880219ffe1556269369a90f9372036ad16d39ca"
+      },
+      {
+        "path": "patches/vkd3d-proton/0023-publish-mapped-upload-and-descriptor-ranges.patch",
+        "sha256": "22e914c2079d38c2f21bdc8917788ad4d725c1bc30562fc65c2ad1434d3c9c58"
+      },
+      {
+        "path": "patches/vkd3d-proton/0024-decode-unsupported-direct-bc-textures.patch",
+        "sha256": "130dec4f43fc7e71c340faadc240e3b77038ffcdde3c133e782a027afc45e36c"
       }
     ],
     "wlroots": [
