@@ -19,9 +19,12 @@ export struct WineEngineBlockingOverlay {
   @State private phaseText: string = WineEngineService.getInstance().getPhaseText();
   @State private elapsedSec: number = 0;
   @State private launch: DeckLaunchFeedback | null = DeckLaunchFeedbackService.getInstance().snapshot();
+  @State private progressSweep: number = 0;
+  @StorageLink('hmosdeck.motion') private motion: boolean = true;
   private launchListener: DeckLaunchFeedbackListener | null = null;
   private listener: EngineStateListener | null = null;
   private phaseTicker: number = -1;
+  private sweepTimer: number = -1;
 
   aboutToAppear(): void {
     this.launchListener = (feedback: DeckLaunchFeedback | null): void => { this.launch = feedback; };
@@ -48,11 +51,36 @@ export struct WineEngineBlockingOverlay {
       clearInterval(this.phaseTicker);
       this.phaseTicker = -1;
     }
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
     if (this.listener) WineEngineService.getInstance().unsubscribe(this.listener);
   }
 
   private isBusy(): boolean {
     return this.state === EngineState.PREPARING || this.state === EngineState.SWITCHING;
+  }
+
+  private stageIndex(): number {
+    if (!this.isBusy() && this.launch) return 2;
+    const text = (this.phaseText + ' ' + this.message).toLowerCase();
+    if (text.includes('窗口') || text.includes('window') || text.includes('wayland') || text.includes('显示')) return 2;
+    if (text.includes('初始化') || text.includes('环境') || text.includes('prefix') || text.includes('wine')) return 1;
+    return 0;
+  }
+
+  private startSweep(): void {
+    if (this.sweepTimer >= 0) clearTimeout(this.sweepTimer);
+    this.sweepTimer = -1;
+    this.getUIContext().animateTo({ duration: 0 }, (): void => { this.progressSweep = 0; });
+    if (!this.motion || (!this.isBusy() && !this.launch) || this.state === EngineState.ERROR) return;
+    this.sweepTimer = setTimeout((): void => {
+      this.sweepTimer = -1;
+      if (!this.motion || this.state === EngineState.ERROR) return;
+      this.getUIContext().animateTo({ duration: 2000, iterations: -1, curve: Curve.EaseInOut },
+        (): void => { this.progressSweep = 1; });
+    }, 40);
   }
 
   private syncPhaseTicker(): void {
@@ -64,6 +92,7 @@ export struct WineEngineBlockingOverlay {
       clearInterval(this.phaseTicker);
       this.phaseTicker = -1;
     }
+    this.startSweep();
   }
 
   private title(): string {
@@ -109,23 +138,51 @@ export struct WineEngineBlockingOverlay {
           .width('100%').height('100%')
           .backgroundColor('#E80B1220')
           .hitTestBehavior(HitTestMode.Block)
-        Column({ space: 16 }) {
+        Column({ space: 14 }) {
           if (this.isBusy() || (this.launch && this.state !== EngineState.ERROR)) {
-            LoadingProgress().width(56).height(56).color(skinColor('accent'))
+            Stack({ alignContent: Alignment.Center }) {
+              Circle().width(56).height(56).fill('#141A9FFF')
+                .border({ width: 1, color: '#331A9FFF', radius: 28 })
+              LoadingProgress().width(40).height(40).color(skinColor('accent'))
+            }.width(56).height(56)
           }
           Text(this.panelTitle())
-            .fontSize(22).fontWeight(FontWeight.Bold).fontColor(skinColor('text_primary'))
+            .fontSize(21).fontWeight(FontWeight.Bold).fontColor(skinColor('text_primary'))
             .textAlign(TextAlign.Center)
             .id('wine-engine-blocking-title')
           Text(this.panelMessage())
-            .fontSize(15).fontColor(skinColor('text_secondary')).textAlign(TextAlign.Center)
+            .fontSize(14).fontColor(skinColor('text_secondary')).textAlign(TextAlign.Center)
             .constraintSize({ maxWidth: 420 })
           Text(this.panelDetail())
-            .fontSize(13).fontColor(skinColor('text_secondary')).textAlign(TextAlign.Center)
+            .fontSize(12).fontColor(skinColor('text_secondary')).textAlign(TextAlign.Center)
             .constraintSize({ maxWidth: 420 })
           if (this.isBusy() && this.launch?.hint) {
-            Text(this.launch.hint).fontSize(13).fontColor(skinColor('text_secondary')).textAlign(TextAlign.Center)
+            Text(this.launch.hint).fontSize(12).fontColor(skinColor('text_secondary')).textAlign(TextAlign.Center)
               .constraintSize({ maxWidth: 420 })
+          }
+          if (this.state !== EngineState.ERROR) {
+            Column({ space: 10 }) {
+              Stack({ alignContent: Alignment.Start }) {
+                Column().width('100%').height(5).borderRadius(3).backgroundColor('#248899AA')
+                Column().width(this.stageIndex() === 0 ? '34%' : this.stageIndex() === 1 ? '68%' : '90%')
+                  .height(5).borderRadius(3)
+                  .linearGradient({ angle: 90, colors: [['#1A9FFF', 0], ['#5CC2FF', 1]] })
+                  .animation({ duration: 360, curve: Curve.EaseOut })
+                if (this.motion) {
+                  Column().width(76).height(5).borderRadius(3)
+                    .linearGradient({ angle: 90, colors: [['#00FFFFFF', 0], ['#88FFFFFF', 0.5], ['#00FFFFFF', 1]] })
+                    .translate({ x: this.progressSweep * 340 - 76 })
+                }
+              }.width('100%').height(5).borderRadius(3).clip(true)
+              Row() {
+                ForEach(['准备组件', '初始化环境', '启动窗口'], (label: string, idx: number) => {
+                  Text((idx < this.stageIndex() ? '✓ ' : idx === this.stageIndex() ? '● ' : '○ ') + label)
+                    .fontSize(11)
+                    .fontWeight(idx === this.stageIndex() ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(idx < this.stageIndex() ? '#34D399' : idx === this.stageIndex() ? skinColor('accent') : skinColor('text_secondary'))
+                })
+              }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+            }.width('100%').padding({ top: 4 })
           }
           if (this.state === EngineState.ERROR) {
             Row({ space: 12 }) {
@@ -138,12 +195,13 @@ export struct WineEngineBlockingOverlay {
             }
           }
         }
-        .width('86%').constraintSize({ maxWidth: 480 })
-        .padding({ left: 24, right: 24, top: 28, bottom: 28 })
-        .backgroundColor(skinColor('card_background'))
-        .border({ width: 1, color: skinColor('selected_background') })
-        .borderRadius(20)
-        .shadow({ radius: 24, color: '#66000000', offsetX: 0, offsetY: 10 })
+        .width('86%').constraintSize({ maxWidth: 460 })
+        .padding({ left: 26, right: 26, top: 28, bottom: 26 })
+        .backgroundColor(skinColor('card_glass_background'))
+        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
+        .border({ width: 1, color: skinColor('card_border'), radius: 22 })
+        .borderRadius(22)
+        .shadow({ radius: 28, color: '#66000000', offsetX: 0, offsetY: 12 })
         .id('wine-engine-progress-panel')
       }
       .width('100%').height('100%')

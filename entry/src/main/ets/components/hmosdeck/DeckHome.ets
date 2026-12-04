@@ -6,7 +6,7 @@ import { SteamClientService } from '../../service/SteamClientService';
 import { AppSettingsStore } from '../../service/AppSettingsStore';
 import { SteamArtworkListener, SteamArtworkService } from '../../service/SteamArtworkService';
 import { InputDispatcher } from '../../service/InputDispatcher';
-import { GamepadManager, GamepadNavigationListener } from '../../service/GamepadManager';
+import { GamepadConnectionListener, GamepadManager, GamepadNavigationListener } from '../../service/GamepadManager';
 import { HostWindowTasks, HostWindowTask } from '../../service/HostWindowTasks';
 import { promptAction, LengthMetrics } from '@kit.ArkUI';
 import { DeckBackdrop } from './DeckBackdrop';
@@ -61,17 +61,24 @@ export struct DeckHome {
   @State private hovered: string = '';
   @State private pressed: string = '';
   @State private entered: boolean = false;
+  @State private pulse: number = 0;
+  @State private btnSheen: number = 0;
+  @State private gamepadConnected: boolean = GamepadManager.getInstance().isConnected();
+  @State private clockText: string = '';
+  @State private libraryAccent: string = '#281A9FFF';
   @StorageLink('hmosdeck.motion') @Watch('motionChanged') private motion: boolean = true;
   @StorageLink('vpp.launcher.foreground') @Watch('launcherForegroundChanged') private launcherForeground: boolean = true;
   private timer: number = -1;
   private sheetTimers: number[] = [];
   private sheetGeneration: number = 0;
   private entryTimer: number = -1;
+  private ambientTimer: number = -1;
   private focusTimer: number = -1;
   private returnFocus: string = '';
   private launchFocus: string = '';
   private restoreAfterLaunch: boolean = false;
   private artworkListener: SteamArtworkListener | null = null;
+  private connectionListener: GamepadConnectionListener | null = null;
   private navigation: GamepadNavigationListener | null = null;
   private navigationActive: boolean = false;
   private lastNavigation: number = 0;
@@ -82,6 +89,8 @@ export struct DeckHome {
     this.onBackHandler((): boolean => this.handleBack());
     this.artworkListener = (): void => { this.artRevision++; };
     SteamArtworkService.getInstance().subscribe(this.artworkListener);
+    this.connectionListener = (connected: boolean): void => { this.gamepadConnected = connected; };
+    GamepadManager.getInstance().subscribeConnection(this.connectionListener);
     this.navigation = (code: number): boolean => this.navigate(code);
     this.visibilityChanged();
     this.timer = setInterval((): void => { if (this.active && !this.busy) this.refresh(); }, 5000);
@@ -92,7 +101,40 @@ export struct DeckHome {
     this.cancelFocusRestore();
     this.cancelMotion();
     if (this.artworkListener) SteamArtworkService.getInstance().unsubscribe(this.artworkListener);
+    if (this.connectionListener) GamepadManager.getInstance().unsubscribeConnection(this.connectionListener);
     this.detachNavigation();
+  }
+  private formatClock(): string {
+    const now = new Date();
+    const hh = now.getHours().toString().padStart(2, '0');
+    const mm = now.getMinutes().toString().padStart(2, '0');
+    return hh + ':' + mm;
+  }
+  private accentForSeed(seed: string): string {
+    const tones = ['#321A9FFF', '#32D4AF37', '#328B5CF6', '#322DD4BF', '#32F59E0B'];
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+    return tones[hash % tones.length];
+  }
+  private setLibraryAccent(seed: string): void {
+    const next = this.accentForSeed(seed);
+    if (next === this.libraryAccent) return;
+    if (!this.motion) { this.libraryAccent = next; return; }
+    this.getUIContext().animateTo({ duration: 380, curve: DeckMotion.ease }, (): void => { this.libraryAccent = next; });
+  }
+  private startAmbientMotion(): void {
+    if (this.ambientTimer >= 0) clearTimeout(this.ambientTimer);
+    this.ambientTimer = -1;
+    this.getUIContext().animateTo({ duration: 0 }, (): void => { this.pulse = 0; this.btnSheen = 0; });
+    if (!this.active || !this.motion) return;
+    this.ambientTimer = setTimeout((): void => {
+      this.ambientTimer = -1;
+      if (!this.active || !this.motion) return;
+      this.getUIContext().animateTo({ duration: 2200, iterations: -1, playMode: PlayMode.Alternate, curve: Curve.EaseInOut },
+        (): void => { this.pulse = 1; });
+      this.getUIContext().animateTo({ duration: 4800, iterations: -1, curve: Curve.EaseInOut },
+        (): void => { this.btnSheen = 1; });
+    }, 64);
   }
   private visibilityChanged(): void {
     this.cancelFocusRestore();
@@ -109,6 +151,7 @@ export struct DeckHome {
         this.entryTimer = -1;
         if (this.active) this.getUIContext().animateTo({ duration: 200, curve: DeckMotion.ease }, (): void => { this.entered = true; });
       }, 16);
+      this.startAmbientMotion();
     } else {
       if (this.focus) this.returnFocus = this.focus;
       this.detachNavigation(); this.pressed = ''; this.hovered = '';
@@ -165,6 +208,7 @@ export struct DeckHome {
     SteamArtworkService.getInstance().ensure(this.games);
     if (!this.games.some((g: DeckSteamGame): boolean => g.key === this.selected)) this.selected = this.games[0]?.key ?? '';
     this.tasks = HostWindowTasks.getInstance().runningTasks();
+    this.clockText = this.formatClock();
   }
   private async controlGame(key: string, force: boolean): Promise<void> {
     InputDispatcher.getInstance().releaseAll('launcher-game-close');
@@ -237,7 +281,7 @@ export struct DeckHome {
   private buttonScale(id: string): number { return this.pressed === id ? 0.955 : this.hot(id) ? 1.02 : 1; }
   private tileScale(id: string): number {
     if (!this.motion) return 1;
-    return this.pressed === id ? 0.97 : this.hot(id) ? 1.04 : 1;
+    return this.pressed === id ? 0.975 : this.hot(id) ? 1.025 : 1;
   }
   private touch(id: string, event: TouchEvent): void {
     if (event.type === TouchType.Down) { HostWindowTasks.getInstance().markLauncherForeground(); this.pressed = id; }
@@ -248,6 +292,9 @@ export struct DeckHome {
   private choose(page: string): void {
     HostWindowTasks.getInstance().markLauncherForeground();
     this.closeSheet(); this.error = '';
+    const navId = 'deck-nav-' + (page === 'options' ? 'steam' : page);
+    this.focus = navId;
+    try { focusControl.requestFocus(this.scopeId(navId)); } catch (_) {}
     if (page === this.page) return;
     this.launchFocus = '';
     this.getUIContext().animateTo({ duration: this.motion ? 240 : 0, curve: DeckMotion.ease }, (): void => { this.page = page; });
@@ -261,6 +308,8 @@ export struct DeckHome {
     this.cancelSheetSteps();
     if (this.entryTimer >= 0) clearTimeout(this.entryTimer);
     this.entryTimer = -1;
+    if (this.ambientTimer >= 0) clearTimeout(this.ambientTimer);
+    this.ambientTimer = -1;
   }
   private sheetStep(delay: number, action: () => void): void {
     const generation = this.sheetGeneration;
@@ -315,9 +364,9 @@ export struct DeckHome {
     if (this.sheet) return ['deck-sheet-close', ...(this.sheetKind === 'more' ?
       ['deck-more-options', 'deck-settings', this.gameMode ? 'deck-exit-game-mode' : 'deck-sheet-classic'] : [])];
     const ids = this.portrait() ? ['deck-nav-steam', 'deck-nav-library', 'deck-nav-running', 'deck-nav-more'] :
-      ['deck-nav-steam', 'deck-nav-library', 'deck-nav-running', 'deck-nav-settings'];
+      ['deck-nav-steam', 'deck-nav-library', 'deck-nav-running'];
     if (!this.portrait() && DeviceCapabilityPolicy.supportsValueAddedFeatures()) ids.push('deck-membership', 'deck-support');
-    if (!this.portrait()) ids.push(this.gameMode ? 'deck-exit-game-mode' : 'deck-classic');
+    if (!this.portrait()) ids.push('deck-nav-settings', this.gameMode ? 'deck-exit-game-mode' : 'deck-classic');
     if (this.page === 'steam') ids.push('deck-steam', 'deck-open-sheet');
     else if (this.page === 'options') ids.push('deck-options-back', 'deck-components', 'deck-big-picture', 'deck-desktop', 'deck-steam-downloads', 'deck-account');
     else if (this.page === 'library') {
@@ -403,7 +452,8 @@ export struct DeckHome {
   private openSettings(): void { this.dismissForRoute(); this.onSettings(); }
   private exitGameMode(): void { this.dismissForRoute(); this.onExitGameMode(); }
   private motionChanged(): void {
-    if (!this.motion) { this.cancelMotion(); this.settleSheet(this.sheetOpen); this.entered = true; }
+    if (!this.motion) { this.cancelMotion(); this.settleSheet(this.sheetOpen); this.entered = true; this.pulse = 0; this.btnSheen = 0; }
+    else if (this.active) { this.startAmbientMotion(); }
   }
   private async restoreTask(key: string): Promise<void> {
     if (!await HostWindowTasks.getInstance().activate(key)) promptAction.showToast({ message: '窗口已关闭，请刷新后重试' });
@@ -469,31 +519,69 @@ export struct DeckHome {
   @Builder
   private RailItem(label: string, icon: Resource, id: string, selected: boolean, callback: () => void) {
     Button({ type: ButtonType.Normal }) {
-      Column({ space: 5 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          if (id === 'deck-membership') Image($rawfile('ui/vip_crown.svg')).width(23).height(23).fillColor(this.hot(id) ? '#F2F4F7' : '#CDB582')
-          else SymbolGlyph(icon).fontSize(23).fontColor([this.railSelected(id) ? '#1A9FFF' : this.hot(id) ? '#F2F4F7' : '#9AA3AF'])
-        }.width(28).height(28)
-        if (this.portrait() || this.heightVp >= 460) Text(label).fontSize(10).fontWeight(FontWeight.Medium).fontColor(this.railSelected(id) ? '#C9E6FF' : '#9AA3AF')
-      }.width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      Stack({ alignContent: this.portrait() ? Alignment.Top : Alignment.Start }) {
+        if (this.railSelected(id)) {
+          Column()
+            .width(this.portrait() ? 24 : 3)
+            .height(this.portrait() ? 3 : 22)
+            .borderRadius(3)
+            .backgroundColor('#38B6FF')
+            .shadow({ radius: 10, color: '#991A9FFF' })
+            .margin(this.portrait() ? { top: 2 } : { left: 1 })
+        }
+        Column({ space: 5 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (id === 'deck-membership') {
+              Image($rawfile('ui/vip_crown.svg')).width(23).height(23)
+                .fillColor(this.hot(id) ? '#FFE8A6' : '#E3C172')
+                .shadow({ radius: this.hot(id) ? 12 : 5, color: this.hot(id) ? '#88E3C172' : '#40E3C172' })
+            } else {
+              SymbolGlyph(icon).fontSize(23).fontColor([this.railSelected(id) ? '#38B6FF' : this.hot(id) ? '#F2F4F7' : '#9AA3AF'])
+            }
+            if (id === 'deck-nav-running' && (this.tasks.length > 0 || this.steamRunning)) {
+              Circle().width(7).height(7).fill('#34D399')
+                .shadow({ radius: 6, color: '#AA34D399' })
+                .opacity(0.65 + 0.35 * this.pulse)
+                .position({ x: 20, y: 1 })
+            }
+          }.width(28).height(28)
+          if (this.portrait() || this.heightVp >= 460) Text(label).fontSize(10).fontWeight(FontWeight.Medium)
+            .fontColor(this.railSelected(id) ? '#D8EEFF' : id === 'deck-membership' ? '#CDB582' : '#9AA3AF')
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      }.width('100%').height('100%')
     }.width(this.portrait() ? (this.widthVp - 32) / 4 : this.railWidth() - 16)
       .height(this.portrait() ? 56 : this.heightVp < 460 ? 44 : 64).padding(0).borderRadius(14)
-      .backgroundColor(this.railSelected(id) ? '#201A9FFF' : this.hot(id) ? '#1A1D22' : Color.Transparent)
-      .border({ width: this.focus === id ? 1.5 : 0, color: '#1A9FFF', radius: 14 })
+      .backgroundColor(this.railSelected(id) ? '#261A9FFF' : this.hot(id) ? '#1F242D' : Color.Transparent)
+      .border({
+        width: this.railSelected(id) ? 1.2 : this.focus === id ? 1.2 : this.hovered === id ? 1 : 0,
+        color: this.railSelected(id) ? '#7A1A9FFF' : this.focus === id ? '#66FFFFFF' : '#26FFFFFF',
+        radius: 14
+      })
+      .shadow({ radius: this.railSelected(id) ? 12 : 0, color: this.railSelected(id) ? '#2E1A9FFF' : '#00000000' })
       .focusBox({ strokeWidth: LengthMetrics.vp(0) })
-      .animation({ duration: this.motion ? 220 : 0, curve: DeckMotion.ease })
+      .animation({ duration: this.motion ? 180 : 0, curve: DeckMotion.ease })
       .scale({ x: this.pressed === id ? 0.95 : 1, y: this.pressed === id ? 0.95 : 1 })
       .animation({ duration: 0, curve: this.motion ? DeckMotion.button : Curve.Linear })
       .onTouch((event: TouchEvent): void => this.touch(id, event))
       .onHover((value: boolean): void => { this.hovered = value ? id : ''; })
       .onFocus((): void => { this.focus = id; }).onBlur((): void => { if (this.focus === id) this.focus = ''; })
-      .onClick(callback).id(this.scopeId(id)).accessibilityText(label)
+      .onClick((): void => {
+        this.focus = id;
+        try { focusControl.requestFocus(this.scopeId(id)); } catch (_) {}
+        callback();
+      }).id(this.scopeId(id)).accessibilityText(label)
   }
   @Builder
   private Rail() {
     Scroll() {
       Column({ space: 5 }) {
-      if (this.heightVp >= 460) Text('H').fontSize(22).fontWeight(FontWeight.Bold).fontColor('#F2F4F7').height(48).width('100%').textAlign(TextAlign.Center)
+      if (this.heightVp >= 460) {
+        Stack({ alignContent: Alignment.Center }) {
+          Text('H').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#F2F4F7')
+        }.width(40).height(40).margin({ top: 6, bottom: 6 }).borderRadius(12)
+          .linearGradient({ angle: 145, colors: [['#361A9FFF', 0], ['#14FFFFFF', 1]] })
+          .border({ width: 1, color: '#26FFFFFF', radius: 12 })
+      }
       this.RailItem('Steam', $r('sys.symbol.gamecontroller'), 'deck-nav-steam', this.page === 'steam', (): void => this.choose('steam'))
       this.RailItem('游戏库', $r('sys.symbol.square_grid_2x2'), 'deck-nav-library', this.page === 'library', (): void => this.choose('library'))
       this.RailItem('运行中', $r('sys.symbol.rectangle_on_rectangle'), 'deck-nav-running', this.page === 'running', (): void => this.choose('running'))
@@ -510,7 +598,7 @@ export struct DeckHome {
       }
       }.width(this.railWidth()).constraintSize({ minHeight: this.heightVp }).padding({ left: 8, right: 8, top: 4, bottom: 12 })
     }.width(this.railWidth()).height('100%').scrollBar(BarState.Off)
-      .backgroundColor('#121417').border({ width: { right: 1 }, color: '#262A31' })
+      .backgroundColor('#121417').border({ width: { right: 1 }, color: '#242932' })
   }
   @Builder
   private BottomNav() {
@@ -526,16 +614,27 @@ export struct DeckHome {
   @Builder
   private Primary() {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 10 }) {
-        if (this.busy) LoadingProgress().width(21).height(21).color('#03111F')
-        else SymbolGlyph($r('sys.symbol.play_fill')).fontSize(18).fontColor(['#03111F'])
-        Text(this.busy ? '正在打开…' : this.steamReady ? '启动 Steam' : '安装 Steam')
-          .fontSize(17).fontWeight(FontWeight.Bold).fontColor('#03111F').letterSpacing(0.5)
-      }.padding({ left: 22, right: 28 }).height(56)
-    }.height(56).padding(0).borderRadius(12).enabled(!this.busy)
-      .linearGradient({ angle: 130, colors: [['#1A9FFF', 0], ['#1487DB', 1]] })
-      .shadow({ radius: this.hot('deck-steam') ? 20 : 8, color: '#481A9FFF', offsetY: 5 })
-      .animation({ duration: this.motion ? 300 : 0, curve: DeckMotion.ease })
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.motion && !this.busy) {
+          Column().width(56).height(84)
+            .linearGradient({ angle: 90, colors: [['#00FFFFFF', 0], ['#52FFFFFF', 0.5], ['#00FFFFFF', 1]] })
+            .rotate({ angle: 20 })
+            .translate({ x: this.btnSheen * 360 - 170 })
+            .hitTestBehavior(HitTestMode.None)
+        }
+        Row({ space: 10 }) {
+          if (this.busy) LoadingProgress().width(21).height(21).color('#03111F')
+          else SymbolGlyph($r('sys.symbol.play_fill')).fontSize(18).fontColor(['#03111F'])
+          Text(this.busy ? '正在打开…' : this.steamReady ? '启动 Steam' : '安装 Steam')
+            .fontSize(17).fontWeight(FontWeight.Bold).fontColor('#03111F').letterSpacing(0.5)
+        }.padding({ left: 24, right: 30 }).height(56)
+      }.height(56).clip(true).borderRadius(14)
+    }.height(56).padding(0).borderRadius(14).enabled(!this.busy)
+      .linearGradient({ angle: 130, colors: [['#26A9FF', 0], ['#1281D8', 1]] })
+      .border({ width: this.focus === 'deck-steam' ? 2 : 1, color: this.focus === 'deck-steam' ? '#F2FFFFFF' : '#4DFFFFFF', radius: 14 })
+      .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+      .shadow({ radius: this.hot('deck-steam') ? 28 : 14, color: this.hot('deck-steam') ? '#701A9FFF' : '#4D1A9FFF', offsetY: 6 })
+      .animation({ duration: this.motion ? 280 : 0, curve: DeckMotion.ease })
       .scale({ x: this.buttonScale('deck-steam'), y: this.buttonScale('deck-steam') })
       .animation({ duration: 0, curve: this.motion ? DeckMotion.button : Curve.Linear })
       .onHover((value: boolean): void => { this.hovered = value ? 'deck-steam' : ''; })
@@ -544,41 +643,84 @@ export struct DeckHome {
       .onClick((): void => { void this.open('library'); }).id(this.scopeId('deck-steam'))
   }
   @Builder
+  private KeycapHint(key: string, label: string) {
+    Row({ space: 6 }) {
+      Text(key).fontSize(10).fontWeight(FontWeight.Bold).fontColor('#E6EDF5').textAlign(TextAlign.Center)
+        .width(20).height(20).borderRadius(10).backgroundColor('#1CFFFFFF')
+        .border({ width: 1, color: '#33FFFFFF', radius: 10 })
+      Text(label).fontSize(11).fontColor('#8C96A5')
+    }
+  }
+  @Builder
   private SteamHome() {
     Stack({ alignContent: this.tall() ? Alignment.TopStart : Alignment.BottomStart }) {
       DeckBackdrop({ games: this.games, widthVp: this.layout().contentWidth, heightVp: this.contentHeight(), portrait: this.tall(),
         artRevision: this.artRevision, moving: this.active && this.page === 'steam' && this.motion })
         .scale({ x: 1 - 0.05 * this.sheetSink, y: 1 - 0.05 * this.sheetSink })
-      Text((this.steamRunning ? 'Steam 已打开' : '准备好，开始游玩') + ' · ' + this.games.length + ' 款已安装')
-        .fontSize(12).fontColor('#9AA3AF').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width(Math.max(100, this.layout().contentWidth - 2 * this.inset()))
+      Row({ space: 10 }) {
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Circle().width(8).height(8).fill('#34D399')
+              .scale({ x: 1 + 1.15 * this.pulse, y: 1 + 1.15 * this.pulse })
+              .opacity(0.6 * (1 - this.pulse))
+            Circle().width(7).height(7).fill('#34D399')
+          }.width(12).height(12)
+          Text((this.steamRunning ? 'Steam 已打开' : '准备好，开始游玩') + ' · ' + this.games.length + ' 款已安装')
+            .fontSize(12).fontColor('#D0D8E2').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.padding({ left: 12, right: 14, top: 6, bottom: 6 }).borderRadius(999)
+          .backgroundColor('#16FFFFFF').border({ width: 1, color: '#1FFFFFFF', radius: 999 })
+          .constraintSize({ maxWidth: Math.max(120, this.layout().contentWidth - 2 * this.inset() - (this.portrait() ? 0 : 140)) })
+        Blank()
+        if (!this.portrait()) {
+          Row({ space: 10 }) {
+            if (this.gamepadConnected) {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.gamecontroller')).fontSize(13).fontColor(['#34D399'])
+                Text('手柄').fontSize(11).fontColor('#B8EBD4')
+              }
+            }
+            if (this.clockText) {
+              Text(this.clockText).fontSize(12).fontWeight(FontWeight.Medium).fontColor('#C6D0DC')
+            }
+          }.padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(999)
+            .backgroundColor('#14FFFFFF').border({ width: 1, color: '#1CFFFFFF', radius: 999 })
+            .margin({ right: 128 })
+        }
+      }.width(Math.max(100, this.layout().contentWidth - 2 * this.inset()))
         .position({ x: this.inset(), y: this.inset() })
       Column({ space: 0 }) {
-        Text('你的游戏，随时继续').fontSize(13).fontColor('#9AA3AF').letterSpacing(1).margin({ bottom: 16 })
+        Text('你的游戏，随时继续').fontSize(13).fontColor('#9AA3AF').letterSpacing(1.2).margin({ bottom: 14 })
         Row({ space: 0 }) {
-          Text('HMOS').fontSize(this.widthVp < 700 ? 34 : 46).fontWeight(FontWeight.Bold).fontColor('#F2F4F7').letterSpacing(-1.5)
-          Text(this.gameMode ? 'Game' : 'Deck').fontSize(this.widthVp < 700 ? 34 : 46).fontWeight(FontWeight.Medium).fontColor('#F2F4F7').letterSpacing(-1.5)
+          Text('HMOS').fontSize(this.widthVp < 700 ? 34 : 46).fontWeight(FontWeight.Bold).fontColor('#F4F7FB').letterSpacing(-1.5)
+          Text(this.gameMode ? 'Game' : 'Deck').fontSize(this.widthVp < 700 ? 34 : 46).fontWeight(FontWeight.Medium).fontColor('#8FD0FF').letterSpacing(-1.5)
         }.margin({ bottom: 24 })
         this.Primary()
         Button({ type: ButtonType.Normal }) {
           Row({ space: 7 }) {
-            SymbolGlyph($r('sys.symbol.chevron_up')).fontSize(10).fontColor(['#9AA3AF'])
-            Text('Steam 选项').fontSize(12).fontColor('#9AA3AF')
-          }.padding({ left: 16, right: 16 }).height(32)
-        }.padding(0).borderRadius({ bottomLeft: 12, bottomRight: 12 }).backgroundColor('#121417')
-          .border({ width: 1, color: this.hot('deck-open-sheet') ? '#1A9FFF' : '#262A31', radius: { bottomLeft: 12, bottomRight: 12 } })
-          .onFocus((): void => { this.focus = 'deck-open-sheet'; }).onClick((): void => this.openSheet()).id(this.scopeId('deck-open-sheet'))
+            SymbolGlyph($r('sys.symbol.chevron_up')).fontSize(10).fontColor([this.hot('deck-open-sheet') ? '#8FD0FF' : '#9AA3AF'])
+            Text('Steam 选项').fontSize(12).fontColor(this.hot('deck-open-sheet') ? '#E6EDF5' : '#B4BECB')
+          }.padding({ left: 16, right: 16 }).height(34)
+        }.padding(0).margin({ top: 10 }).borderRadius(10)
+          .backgroundColor(this.hot('deck-open-sheet') ? '#24FFFFFF' : '#14FFFFFF')
+          .border({ width: 1, color: this.focus === 'deck-open-sheet' ? '#F2FFFFFF' : this.hot('deck-open-sheet') ? '#661A9FFF' : '#22FFFFFF', radius: 10 })
+          .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+          .scale({ x: this.buttonScale('deck-open-sheet'), y: this.buttonScale('deck-open-sheet') })
+          .animation({ duration: 0, curve: this.motion ? DeckMotion.button : Curve.Linear })
+          .onHover((hot: boolean): void => { this.hovered = hot ? 'deck-open-sheet' : ''; })
+          .onTouch((event: TouchEvent): void => this.touch('deck-open-sheet', event))
+          .onFocus((): void => { this.focus = 'deck-open-sheet'; }).onBlur((): void => { if (this.focus === 'deck-open-sheet') this.focus = ''; })
+          .onClick((): void => this.openSheet()).id(this.scopeId('deck-open-sheet'))
         if (this.busy) Text('正在准备 Windows 运行环境…').fontSize(12).fontColor('#9AA3AF').maxLines(2).width('100%').margin({ top: 14 }).id(this.scopeId('deck-busy'))
         if (this.error) Text(this.error).fontSize(12).fontColor('#FF8A80').maxLines(3).width('100%').margin({ top: 14 }).id(this.scopeId('deck-error'))
       }.width(Math.min(380, this.layout().contentWidth - this.inset() * 2)).alignItems(HorizontalAlign.Start)
-        .margin({ left: this.inset(), top: this.tall() ? this.inset() + 52 : 0, bottom: this.tall() ? 0 : this.heightVp < 460 ? 24 : 52 })
+        .margin({ left: this.inset(), top: this.tall() ? this.inset() + 56 : 0, bottom: this.tall() ? 0 : this.heightVp < 460 ? 28 : 56 })
         .translate({ y: this.sheetPull - this.sheetLift * 22 + (this.entered ? 0 : 6) })
         .opacity((this.entered ? 1 : 0.88) * (1 - this.sheetSink))
         .enabled(!this.sheet)
-      if (!this.portrait()) Row({ space: 14 }) {
-        Text('A  确认').fontSize(11).fontColor('#69727F')
-        Text('B  返回').fontSize(11).fontColor('#69727F')
-      }.position({ x: this.inset(), y: this.heightVp - 24 })
+      if (!this.portrait()) Row({ space: 18 }) {
+        this.KeycapHint('A', '确认')
+        this.KeycapHint('B', '返回')
+      }.position({ x: this.inset(), y: this.heightVp - 30 })
     }.width('100%').height('100%').id(this.scopeId('deck-steam-home'))
       .gesture(PanGesture({ direction: PanDirection.Up, distance: 60 }).onActionEnd((): void => this.openSheet()))
   }
@@ -662,114 +804,134 @@ export struct DeckHome {
   }
   @Builder
   private LibraryTab(label: string, tab: string) {
-    Button(label + '  ' + this.libraryCount(tab)).height(40).fontSize(this.portrait() ? 12 : 14).fontWeight(FontWeight.Medium).borderRadius(10)
+    Button(label + '  ' + this.libraryCount(tab)).height(40).fontSize(this.portrait() ? 12 : 14).fontWeight(FontWeight.Medium).borderRadius(12)
       .padding({ left: this.portrait() ? 12 : 16, right: this.portrait() ? 12 : 16 }).flexShrink(0)
-      .fontColor(this.libraryTab === tab ? '#C9E6FF' : '#9AA3AF')
-      .backgroundColor(this.libraryTab === tab ? '#201A9FFF' : '#1A1D22')
-      .border({ width: 1, color: this.libraryTab === tab ? '#601A9FFF' : '#262A31', radius: 10 })
+      .fontColor(this.libraryTab === tab ? '#E0F2FF' : '#9AA3AF')
+      .backgroundColor(this.libraryTab === tab ? '#2B1A9FFF' : '#181C22')
+      .border({ width: 1, color: this.focus === 'deck-category-' + tab ? '#F2FFFFFF' : this.libraryTab === tab ? '#881A9FFF' : '#262A31', radius: 12 })
+      .shadow({ radius: this.libraryTab === tab ? 14 : 0, color: this.libraryTab === tab ? '#331A9FFF' : '#00000000' })
+      .animation({ duration: this.motion ? 200 : 0, curve: DeckMotion.ease })
       .onFocus((): void => { this.focus = 'deck-category-' + tab; })
       .onClick((): void => this.chooseLibraryTab(tab)).id(this.scopeId('deck-category-' + tab))
   }
   @Builder
   private Library() {
-    Scroll(this.scroll) {
-      Column() {
-        this.SectionHeading(this.gameMode ? '游戏模式' : '游戏库', '')
-        Scroll() {
-          Row({ space: this.portrait() ? 8 : 10 }) {
-          if (this.gameMode) {
-            this.LibraryTab('全部游戏', 'all')
-            this.LibraryTab('最近游玩', 'recent')
-          }
-          this.LibraryTab('Steam 游戏', 'steam')
-          if (!this.gameMode) this.LibraryTab('内建工具', 'tools')
-          this.LibraryTab('本地游戏', 'local')
-          }
-        }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).margin({ bottom: 20 }).id(this.scopeId('deck-category-tabs'))
-        Row({ space: 12 }) {
-          TextInput({ placeholder: '搜索游戏', text: this.query }).height(42).fontSize(14).fontColor('#F2F4F7')
-            .placeholderColor('#69727F').backgroundColor('#1A1D22').borderRadius(10).layoutWeight(1)
-            .onChange((text: string): void => { this.query = text; }).id(this.scopeId('deck-search'))
-          Button('刷新').height(42).fontSize(13).fontColor('#9AA3AF').backgroundColor('#1A1D22').borderRadius(10)
-            .onClick((): void => { void this.refreshLibrary(); }).id(this.scopeId('deck-refresh'))
-        }.margin({ bottom: 24 })
-        if (this.filtered().length + this.filteredLocal().length > 0) {
-          Grid() {
-            ForEach(this.filtered(), (game: DeckSteamGame) => {
-              GridItem() {
-                Column({ space: 10 }) {
-                  Button({ type: ButtonType.Normal }) {
-                    DeckArtwork({ name: game.name, source: this.cover(game), appId: this.gameMode ? 'game-' + game.key : game.key,
-                      badge: 'Steam · Windows' })
-                  }.width('100%').height(this.coverHeight()).padding(0).borderRadius(14).backgroundColor('#1A1D22')
-                    .border({ width: this.hot('deck-game-' + game.key) ? 2 : 0, color: '#1A9FFF', radius: 14 })
-                    .focusBox({ strokeWidth: LengthMetrics.vp(0) })
-                    .shadow({ radius: this.hot('deck-game-' + game.key) ? 18 : 2, color: this.hot('deck-game-' + game.key) ? '#481A9FFF' : '#66000000', offsetY: 4 })
-                    .animation({ duration: this.motion ? 300 : 0, curve: DeckMotion.ease })
-                    .scale({ x: this.tileScale('deck-game-' + game.key), y: this.tileScale('deck-game-' + game.key), centerY: '90%' })
-                    .animation({ duration: 0, curve: this.motion ? DeckMotion.tile : Curve.Linear })
-                    .translate({ y: this.motion && this.hot('deck-game-' + game.key) ? -5 : 0 })
-                    .animation({ duration: 0, curve: this.motion ? DeckMotion.tileLift : Curve.Linear })
-                    .onTouch((event: TouchEvent): void => this.touch('deck-game-' + game.key, event))
-                    .onHover((hot: boolean): void => { this.hovered = hot ? 'deck-game-' + game.key : ''; })
-                    .onFocus((): void => { this.selected = game.key; this.focus = 'deck-game-' + game.key; })
-                    .onClick((): void => { void this.openGame(game); }).id(this.scopeId('deck-game-' + game.key))
-                  Text(game.name).fontSize(13).fontColor('#F2F4F7').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-                  Text(this.startingSteamIds.includes(game.windowsCard.id) ? '等待游戏窗口…' : '已安装')
-                    .fontSize(11).fontColor('#69727F').width('100%')
-                }.width('100%').height('100%')
-              }.height(this.coverHeight() + 54)
-            }, (game: DeckSteamGame): string => game.key)
-            ForEach(this.filteredLocal(), (game: AppDescriptor) => {
-              GridItem() {
-                Column({ space: 10 }) {
-                  Button({ type: ButtonType.Normal }) {
-                    DeckArtwork({ name: game.title, source: this.localCover(game), appId: 'local-' + game.id,
-                      libraryLabel: 'LOCAL LIBRARY', builtin: this.localBuiltin(game),
-                      badge: game.source === AppSource.BUILTIN ? '工具' : '本地' })
-                  }.width('100%').height(this.coverHeight()).padding(0).borderRadius(14).backgroundColor('#1A1D22')
-                    .border({ width: this.hot('deck-local-' + game.id) ? 2 : 0, color: '#1A9FFF', radius: 14 })
-                    .focusBox({ strokeWidth: LengthMetrics.vp(0) })
-                    .shadow({ radius: this.hot('deck-local-' + game.id) ? 18 : 2, color: this.hot('deck-local-' + game.id) ? '#481A9FFF' : '#66000000', offsetY: 4 })
-                    .animation({ duration: this.motion ? 300 : 0, curve: DeckMotion.ease })
-                    .scale({ x: this.tileScale('deck-local-' + game.id), y: this.tileScale('deck-local-' + game.id), centerY: '90%' })
-                    .animation({ duration: 0, curve: this.motion ? DeckMotion.tile : Curve.Linear })
-                    .translate({ y: this.motion && this.hot('deck-local-' + game.id) ? -5 : 0 })
-                    .animation({ duration: 0, curve: this.motion ? DeckMotion.tileLift : Curve.Linear })
-                    .onTouch((event: TouchEvent): void => this.touch('deck-local-' + game.id, event))
-                    .onHover((hot: boolean): void => { this.hovered = hot ? 'deck-local-' + game.id : ''; })
-                    .onFocus((): void => { this.focus = 'deck-local-' + game.id; })
-                    .onClick((): void => { void this.openLocal(game); }).id(this.scopeId('deck-local-' + game.id))
-                  Text(game.title).fontSize(13).fontColor('#F2F4F7').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-                  Row() {
-                    Text(game.available ? '已添加' : '需配置启动程序').fontSize(11).fontColor('#69727F').layoutWeight(1).maxLines(1)
-                    Button('设置').fontSize(11).height(24).padding({ left: 8, right: 8 }).fontColor('#9AA3AF')
-                      .backgroundColor('#1A1D22').borderRadius(6)
-                      .onFocus((): void => { this.focus = 'deck-local-settings-' + game.id; })
-                      .onClick((): void => this.onLocalSettings(game)).id(this.scopeId('deck-local-settings-' + game.id))
-                  }.width('100%').height(18)
-                }.width('100%').height('100%')
-              }.height(this.coverHeight() + 54)
-            }, (game: AppDescriptor): string => 'local-' + game.id)
-          }.columnsTemplate('1fr '.repeat(this.columns()).trim()).columnsGap(this.layout().gap).rowsGap(22).width('100%')
-            .height(Math.ceil((this.filtered().length + this.filteredLocal().length) / this.columns()) * (this.coverHeight() + 76)).scrollBar(BarState.Off)
-        } else {
-          Column({ space: 12 }) {
-            SymbolGlyph($r('sys.symbol.gamecontroller')).fontSize(40).fontColor(['#343A43'])
-            Text(this.query ? '未找到匹配的游戏' : '你的下一场冒险，从这里开始').fontSize(18).fontColor('#F2F4F7')
-            Text(this.query ? '当前分类没有匹配项，请换个名称或切换分类。' : this.libraryTab === 'steam' ?
-              '在 Steam 中下载后，会自动显示在这里。' : '将游戏放入 games 目录后刷新游戏库，也可从系统设置管理游戏。').fontSize(13).fontColor('#9AA3AF')
-            if (this.libraryTab === 'steam') {
-              Button('打开 Steam 游戏库').height(42).fontColor('#03111F').backgroundColor('#1A9FFF')
-                .onClick((): void => { void this.open('library'); }).id(this.scopeId('deck-empty-open'))
-            } else {
-              Button(this.gameMode ? '打开系统设置' : '打开经典界面').height(42).fontColor('#03111F').backgroundColor('#1A9FFF')
-                .onClick(this.gameMode ? this.onSettings : this.onClassic).id(this.scopeId('deck-empty-classic'))
+    Stack({ alignContent: Alignment.TopStart }) {
+      // Subtle top ambient wash shifts gently with the hovered or focused game card.
+      Column().width('100%').height(260)
+        .radialGradient({ center: ['52%', '0%'], radius: '75%', colors: [[this.libraryAccent, 0], ['#000A0B0D', 1]] })
+        .hitTestBehavior(HitTestMode.None)
+      Scroll(this.scroll) {
+        Column() {
+          this.SectionHeading(this.gameMode ? '游戏模式' : '游戏库', '')
+          Scroll() {
+            Row({ space: this.portrait() ? 8 : 10 }) {
+            if (this.gameMode) {
+              this.LibraryTab('全部游戏', 'all')
+              this.LibraryTab('最近游玩', 'recent')
             }
-          }.width('100%').padding({ top: 50, bottom: 50 }).id(this.scopeId('deck-empty'))
-        }
-      }.width('100%').padding(this.inset()).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').scrollBar(BarState.Auto).align(Alignment.TopStart).id(this.scopeId('deck-library-page'))
+            this.LibraryTab('Steam 游戏', 'steam')
+            if (!this.gameMode) this.LibraryTab('内建工具', 'tools')
+            this.LibraryTab('本地游戏', 'local')
+            }
+          }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).margin({ bottom: 20 }).id(this.scopeId('deck-category-tabs'))
+          Row({ space: 12 }) {
+            TextInput({ placeholder: '搜索游戏', text: this.query }).height(42).fontSize(14).fontColor('#F2F4F7')
+              .placeholderColor('#69727F').backgroundColor('#181C22').borderRadius(12)
+              .border({ width: 1, color: '#262B34', radius: 12 }).layoutWeight(1)
+              .onChange((text: string): void => { this.query = text; }).id(this.scopeId('deck-search'))
+            Button('刷新').height(42).fontSize(13).fontColor('#CBD4DF').backgroundColor('#181C22')
+              .border({ width: 1, color: '#262B34', radius: 12 }).borderRadius(12)
+              .onClick((): void => { void this.refreshLibrary(); }).id(this.scopeId('deck-refresh'))
+          }.margin({ bottom: 12 })
+          if (this.filtered().length + this.filteredLocal().length > 0) {
+            Grid() {
+              ForEach(this.filtered(), (game: DeckSteamGame) => {
+                GridItem() {
+                  Column({ space: 10 }) {
+                    Button({ type: ButtonType.Normal }) {
+                      DeckArtwork({ name: game.name, source: this.cover(game), appId: this.gameMode ? 'game-' + game.key : game.key,
+                        badge: 'Steam · Windows' })
+                    }.width('100%').height(this.coverHeight()).padding(0).borderRadius(14).backgroundColor('#1A1D22')
+                      .border({ width: this.hot('deck-game-' + game.key) ? 2 : 1, color: this.hot('deck-game-' + game.key) ? '#F2FFFFFF' : '#1AFFFFFF', radius: 14 })
+                      .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+                      .shadow({ radius: this.hot('deck-game-' + game.key) ? 22 : 6, color: this.hot('deck-game-' + game.key) ? '#6B1A9FFF' : '#70000000', offsetY: this.hot('deck-game-' + game.key) ? 6 : 4 })
+                      .animation({ duration: this.motion ? 240 : 0, curve: DeckMotion.ease })
+                      .scale({ x: this.tileScale('deck-game-' + game.key), y: this.tileScale('deck-game-' + game.key) })
+                      .animation({ duration: 0, curve: this.motion ? DeckMotion.tile : Curve.Linear })
+                      .translate({ y: this.motion && this.hot('deck-game-' + game.key) ? -4 : 0 })
+                      .animation({ duration: 0, curve: this.motion ? DeckMotion.tileLift : Curve.Linear })
+                      .onTouch((event: TouchEvent): void => this.touch('deck-game-' + game.key, event))
+                      .onHover((hot: boolean): void => { this.hovered = hot ? 'deck-game-' + game.key : ''; if (hot) this.setLibraryAccent(game.name); })
+                      .onFocus((): void => { this.selected = game.key; this.focus = 'deck-game-' + game.key; this.setLibraryAccent(game.name); })
+                      .onClick((): void => { void this.openGame(game); }).id(this.scopeId('deck-game-' + game.key))
+                    Text(game.name).fontSize(13).fontWeight(this.hot('deck-game-' + game.key) ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor('#F2F4F7').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                    Row({ space: 6 }) {
+                      if (this.startingSteamIds.includes(game.windowsCard.id)) {
+                        Circle().width(6).height(6).fill('#34D399').opacity(0.55 + 0.45 * this.pulse)
+                      }
+                      Text(this.startingSteamIds.includes(game.windowsCard.id) ? '等待游戏窗口…' : '已安装')
+                        .fontSize(11).fontColor(this.startingSteamIds.includes(game.windowsCard.id) ? '#34D399' : '#69727F').layoutWeight(1).maxLines(1)
+                    }.width('100%')
+                  }.width('100%').height('100%')
+                }.height(this.coverHeight() + 54).clip(false)
+              }, (game: DeckSteamGame): string => game.key)
+              ForEach(this.filteredLocal(), (game: AppDescriptor) => {
+                GridItem() {
+                  Column({ space: 10 }) {
+                    Button({ type: ButtonType.Normal }) {
+                      DeckArtwork({ name: game.title, source: this.localCover(game), appId: 'local-' + game.id,
+                        libraryLabel: 'LOCAL LIBRARY', builtin: this.localBuiltin(game),
+                        badge: game.source === AppSource.BUILTIN ? '工具' : '本地' })
+                    }.width('100%').height(this.coverHeight()).padding(0).borderRadius(14).backgroundColor('#1A1D22')
+                      .border({ width: this.hot('deck-local-' + game.id) ? 2 : 1, color: this.hot('deck-local-' + game.id) ? '#F2FFFFFF' : '#1AFFFFFF', radius: 14 })
+                      .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+                      .shadow({ radius: this.hot('deck-local-' + game.id) ? 22 : 6, color: this.hot('deck-local-' + game.id) ? '#6B1A9FFF' : '#70000000', offsetY: this.hot('deck-local-' + game.id) ? 6 : 4 })
+                      .animation({ duration: this.motion ? 240 : 0, curve: DeckMotion.ease })
+                      .scale({ x: this.tileScale('deck-local-' + game.id), y: this.tileScale('deck-local-' + game.id) })
+                      .animation({ duration: 0, curve: this.motion ? DeckMotion.tile : Curve.Linear })
+                      .translate({ y: this.motion && this.hot('deck-local-' + game.id) ? -4 : 0 })
+                      .animation({ duration: 0, curve: this.motion ? DeckMotion.tileLift : Curve.Linear })
+                      .onTouch((event: TouchEvent): void => this.touch('deck-local-' + game.id, event))
+                      .onHover((hot: boolean): void => { this.hovered = hot ? 'deck-local-' + game.id : ''; if (hot) this.setLibraryAccent(game.title); })
+                      .onFocus((): void => { this.focus = 'deck-local-' + game.id; this.setLibraryAccent(game.title); })
+                      .onClick((): void => { void this.openLocal(game); }).id(this.scopeId('deck-local-' + game.id))
+                    Text(game.title).fontSize(13).fontWeight(this.hot('deck-local-' + game.id) ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor('#F2F4F7').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                    Row() {
+                      Text(game.available ? '已添加' : '需配置启动程序').fontSize(11)
+                        .fontColor(game.available ? '#69727F' : '#FBBF24').layoutWeight(1).maxLines(1)
+                      Button('设置').fontSize(11).height(24).padding({ left: 8, right: 8 }).fontColor('#B8C2CF')
+                        .backgroundColor('#1E222B').border({ width: 1, color: '#2B313C', radius: 6 }).borderRadius(6)
+                        .onFocus((): void => { this.focus = 'deck-local-settings-' + game.id; })
+                        .onClick((): void => this.onLocalSettings(game)).id(this.scopeId('deck-local-settings-' + game.id))
+                    }.width('100%').height(18)
+                  }.width('100%').height('100%')
+                }.height(this.coverHeight() + 54).clip(false)
+              }, (game: AppDescriptor): string => 'local-' + game.id)
+            }.columnsTemplate('1fr '.repeat(this.columns()).trim()).columnsGap(this.layout().gap).rowsGap(22)
+              .padding({ top: 12, bottom: 16 })
+              .width('100%').clip(false)
+              .height(Math.ceil((this.filtered().length + this.filteredLocal().length) / this.columns()) * (this.coverHeight() + 76) + 28).scrollBar(BarState.Off)
+          } else {
+            Column({ space: 12 }) {
+              SymbolGlyph($r('sys.symbol.gamecontroller')).fontSize(40).fontColor(['#343A43'])
+              Text(this.query ? '未找到匹配的游戏' : '你的下一场冒险，从这里开始').fontSize(18).fontColor('#F2F4F7')
+              Text(this.query ? '当前分类没有匹配项，请换个名称或切换分类。' : this.libraryTab === 'steam' ?
+                '在 Steam 中下载后，会自动显示在这里。' : '将游戏放入 games 目录后刷新游戏库，也可从系统设置管理游戏。').fontSize(13).fontColor('#9AA3AF')
+              if (this.libraryTab === 'steam') {
+                Button('打开 Steam 游戏库').height(42).fontColor('#03111F').backgroundColor('#1A9FFF')
+                  .onClick((): void => { void this.open('library'); }).id(this.scopeId('deck-empty-open'))
+              } else {
+                Button(this.gameMode ? '打开系统设置' : '打开经典界面').height(42).fontColor('#03111F').backgroundColor('#1A9FFF')
+                  .onClick(this.gameMode ? this.onSettings : this.onClassic).id(this.scopeId('deck-empty-classic'))
+              }
+            }.width('100%').padding({ top: 50, bottom: 50 }).id(this.scopeId('deck-empty'))
+          }
+        }.width('100%').padding(this.inset()).alignItems(HorizontalAlign.Start)
+      }.width('100%').height('100%').scrollBar(BarState.Auto).align(Alignment.TopStart).id(this.scopeId('deck-library-page'))
+    }.width('100%').height('100%')
   }
   @Builder
   private Running() {
@@ -780,14 +942,28 @@ export struct DeckHome {
         ForEach(this.tasks, (task: HostWindowTask) => {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 16 }) {
-              SymbolGlyph($r('sys.symbol.gamecontroller')).fontSize(26).fontColor(['#1A9FFF'])
+              Column().width(3).height(34).borderRadius(2)
+                .backgroundColor(task.phase === 'stopping' ? '#FBBF24' : '#34D399')
+                .shadow({ radius: 8, color: task.phase === 'stopping' ? '#66FBBF24' : '#8034D399' })
+              SymbolGlyph($r('sys.symbol.gamecontroller')).fontSize(26).fontColor(['#38B6FF'])
               Column({ space: 6 }) {
-                Text(task.title).fontSize(16).fontColor('#F2F4F7').maxLines(1)
-                Text(task.phase === 'starting' ? '正在启动' : task.phase === 'stopping' ? '正在结束' : '正在运行').fontSize(12).fontColor('#9AA3AF')
+                Text(task.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor('#F2F4F7').maxLines(1)
+                Row({ space: 6 }) {
+                  Circle().width(6).height(6)
+                    .fill(task.phase === 'stopping' ? '#FBBF24' : '#34D399')
+                    .opacity(0.6 + 0.4 * this.pulse)
+                  Text(task.phase === 'starting' ? '正在启动' : task.phase === 'stopping' ? '正在结束' : '正在运行')
+                    .fontSize(12).fontColor(task.phase === 'stopping' ? '#FBBF24' : '#9FDDC3')
+                }
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-              Text('继续').fontSize(14).fontColor('#1A9FFF')
-            }.padding(20)
-          }.width('100%').padding(0).borderRadius(12).backgroundColor('#121417').border({ width: 1, color: '#262A31', radius: 12 })
+              Text('继续').fontSize(13).fontWeight(FontWeight.Medium).fontColor('#8FD0FF')
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(999)
+                .backgroundColor('#241A9FFF')
+            }.padding(18)
+          }.width('100%').padding(0).borderRadius(14).backgroundColor(this.hot('deck-task-' + task.key) ? '#1B2029' : '#13161C')
+            .border({ width: this.focus === 'deck-task-' + task.key ? 1.5 : 1, color: this.focus === 'deck-task-' + task.key ? '#F2FFFFFF' : '#24FFFFFF', radius: 14 })
+            .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+            .onHover((hot: boolean): void => { this.hovered = hot ? 'deck-task-' + task.key : ''; })
             .onFocus((): void => { this.focus = 'deck-task-' + task.key; }).onClick((): void => { void this.restoreTask(task.key); }).id(this.scopeId('deck-task-' + task.key))
           if (HostWindowTasks.getInstance().canControlGame(task.key)) {
             Row({ space: 12 }) {

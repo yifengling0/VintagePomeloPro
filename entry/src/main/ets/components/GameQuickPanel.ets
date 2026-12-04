@@ -153,30 +153,35 @@ export struct GameQuickPanel {
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           GameActionButton({ label: '收起', darkPanel: true, controlId: 'game-panel-resume', onAction: this.onResume })
         }.width('100%')
-        Divider().color('#2E3746')
+        Divider().color('#22FFFFFF')
         Scroll() {
-          Column({ space: 20 }) {
+          Column({ space: 18 }) {
             GamePresentationSettings({ value: this.settings, inGame: true, harmonyBlockReason: this.harmonyBlockReason,
               onHarmonyStatus: (state: number, generated: number): void => {
                 GameModeService.observeHarmonyScene(this.sessionSerial, state, generated);
                 this.harmonyBlockReason = GameModeService.currentHarmonyBlockReason();
               },
               onChange: (value: GameModeSettings): void => this.save(value) })
-            Divider().color('#2E3746')
-            GameActionButton({ label: this.hud ? '隐藏性能浮层' : '显示性能浮层', fullWidth: true,
-              darkPanel: true, controlId: 'game-panel-hud', onAction: (): void => { void this.toggleHud(); } })
-            GameActionButton({ label: '返回游戏库 · 保留游戏', fullWidth: true, darkPanel: true, controlId: 'game-panel-library',
-            onAction: (): void => { this.onResume(); void HostWindowTasks.getInstance().showLauncher(); } })
-            ForEach(this.tasks, (task: HostWindowTask) => {
-              GameActionButton({ label: '正常退出 · ' + task.title, fullWidth: true, darkPanel: true,
-                controlId: 'game-panel-close-' + task.key, onAction: (): void => { void this.close(task); } })
-            }, (task: HostWindowTask): string => task.key)
+            Divider().color('#22FFFFFF')
+            Column({ space: 10 }) {
+              GameActionButton({ label: this.hud ? '隐藏性能浮层' : '显示性能浮层', selected: this.hud, fullWidth: true,
+                darkPanel: true, controlId: 'game-panel-hud', onAction: (): void => { void this.toggleHud(); } })
+              GameActionButton({ label: '返回游戏库 · 保留游戏', fullWidth: true, darkPanel: true, controlId: 'game-panel-library',
+                onAction: (): void => { this.onResume(); void HostWindowTasks.getInstance().showLauncher(); } })
+              ForEach(this.tasks, (task: HostWindowTask) => {
+                GameActionButton({ label: '正常退出 · ' + task.title, fullWidth: true, darkPanel: true, danger: true,
+                  controlId: 'game-panel-close-' + task.key, onAction: (): void => { void this.close(task); } })
+              }, (task: HostWindowTask): string => task.key)
+            }.width('100%')
           }.width('100%').alignItems(HorizontalAlign.Start)
         }.layoutWeight(1).width('100%').scrollBar(BarState.Auto)
-      }.width(this.panelWidth).height('100%').padding({ top: 28, bottom: 24, left: 22, right: 22 })
-        .backgroundColor('#F5181E29').border({ width: { left: 1 }, color: '#394354' })
-        .shadow({ radius: 24, color: '#60000000', offsetX: -6 })
-        .transition(TransitionEffect.move(TransitionEdge.END).animation({ duration: 180, curve: Curve.EaseOut }))
+      }.width(this.panelWidth).height('100%').padding({ top: 26, bottom: 24, left: 20, right: 20 })
+        .backgroundColor('#CC10141D')
+        .backgroundBlurStyle(BlurStyle.BACKGROUND_THICK)
+        .borderRadius({ topLeft: 24, bottomLeft: 24 })
+        .border({ width: { left: 1, top: 1, bottom: 1 }, color: '#26FFFFFF', radius: { topLeft: 24, bottomLeft: 24 } })
+        .shadow({ radius: 32, color: '#88000000', offsetX: -10 })
+        .transition(TransitionEffect.move(TransitionEdge.END).animation({ duration: 220, curve: Curve.EaseOut }))
         .id('game-side-panel')
     }.width('100%').height('100%').hitTestBehavior(HitTestMode.Default).id('game-quick-panel')
       .onAreaChange((_old: Area, area: Area): void => { this.panelWidth = Math.min(360, Math.max(0, Number(area.width) - 20)); })

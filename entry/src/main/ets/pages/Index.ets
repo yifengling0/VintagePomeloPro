@@ -1512,19 +1512,37 @@ struct Index {
 
   @Builder
   private NavItem(label: string, value: CatalogFilter, icon: Resource) {
-    Row({ space: 12 }) {
+    Row({ space: 10 }) {
+      Column()
+        .width(3)
+        .height(this.filter === value ? 20 : 0)
+        .borderRadius(2)
+        .backgroundColor(skinColor('accent'))
+        .opacity(this.filter === value ? 1 : 0)
+        .animation({ duration: 180, curve: Curve.EaseOut })
       SymbolGlyph(icon).fontSize(19)
         .fontColor([this.filter === value ? skinColor('accent') : skinColor('text_secondary')])
       if (!this.sidebarCollapsed) {
         Text(label).fontSize(14).fontColor(skinColor('text_primary'))
           .fontWeight(this.filter === value ? FontWeight.Medium : FontWeight.Normal)
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (value === 'running' && this.runningAppIds.size > 0) {
+          Row({ space: 4 }) {
+            Circle().width(6).height(6).fill('#16A34A')
+            Text(this.runningAppIds.size.toString()).fontSize(11).fontWeight(FontWeight.Bold).fontColor('#15803D')
+          }
+          .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+          .borderRadius(999)
+          .backgroundColor('#2416A34A')
+        }
       }
     }
     .width('100%')
     .height(48)
-    .padding({ left: 15, right: 12 })
+    .padding({ left: 10, right: 12 })
     .borderRadius(12)
     .backgroundColor(this.filter === value ? skinColor('selected_background') : '#00000000')
+    .animation({ duration: 180, curve: Curve.EaseOut })
     .id('library-nav-' + value)
     .onClick(() => this.selectFilter(value))
   }
@@ -1620,8 +1638,22 @@ struct Index {
     Column() {
       Row() {
         Column({ space: 3 }) {
-          Text(this.filterTitle())
-            .fontSize(28).fontWeight(FontWeight.Bold).fontColor(skinColor('text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Row({ space: 10 }) {
+            Text(this.filterTitle())
+              .fontSize(28).fontWeight(FontWeight.Bold).fontColor(skinColor('text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.runningAppIds.size > 0 && this.filter !== 'running') {
+              Row({ space: 6 }) {
+                Circle().width(7).height(7).fill('#16A34A')
+                Text(this.runningAppIds.size + ' 个运行中 · 查看').fontSize(12).fontWeight(FontWeight.Medium).fontColor('#15803D')
+              }
+              .padding({ left: 10, right: 12, top: 5, bottom: 5 })
+              .borderRadius(999)
+              .backgroundColor('#2216A34A')
+              .border({ width: 1, color: '#4016A34A', radius: 999 })
+              .onClick((): void => this.selectFilter('running'))
+              .id('library-running-banner')
+            }
+          }
           Text(this.filterDescription()).fontSize(13).fontColor(this.engineState === EngineState.ERROR ? '#B42318' : skinColor('text_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Row({ space: 4 }) {
@@ -1654,9 +1686,9 @@ struct Index {
         GridItem() {
           this.CatalogCard(app)
         }
-        // Shadows extend beyond the card's measured bounds. Without this
-        // inset Grid clips the last row's rounded bottom edge and shadow.
-        .padding({ left: 4, right: 4, top: 4, bottom: 12 })
+        // Shadows and hover lift extend beyond the card's measured bounds.
+        .padding({ left: 6, right: 6, top: 8, bottom: 14 })
+        .clip(false)
         .constraintSize({ minHeight: this.isPhone() ? this.phoneGridItemMinHeight() : 0 })
       }, (app: AppDescriptor): string => app.id)
     }
@@ -1665,6 +1697,7 @@ struct Index {
     .columnsGap(8)
     .rowsGap(this.isPhone() ? 8 : 4)
     .width('100%')
+    .clip(false)
   }
 
   @Builder
@@ -3334,6 +3367,8 @@ struct Index {
         onSettings: (): void => this.openSidebarPage('pages/SystemSettings'),
         onResources: (): void => this.openSidebarPage('pages/SteamComponents'),
         onBackHandler: (handler: (() => boolean) | null): void => { this.gameBackHandler = handler; },
+        onMembership: (): void => this.openMembership(),
+        onSupport: (): void => this.openSponsorship(),
         onLocalLaunch: (app: AppDescriptor, artwork: DeckLaunchArtwork): Promise<void> => this.launch(app, artwork),
         localArtwork: (app: AppDescriptor): string => this.consoleBackground(app),
         onLocalSettings: (app: AppDescriptor): void => this.openAppSettings(app)

@@ -10,6 +10,7 @@ export struct AppCard {
   @Prop narrowPhone: boolean = false;
   @Prop artworkPath: string = '';
   @State private pressed: boolean = false;
+  @State private hovered: boolean = false;
   onLaunch: (app: AppDescriptor) => void = (_app: AppDescriptor): void => {};
   onSettings: (app: AppDescriptor) => void = (_app: AppDescriptor): void => {};
   onLongPress: (app: AppDescriptor) => void = (_app: AppDescriptor): void => {};
@@ -194,7 +195,14 @@ export struct AppCard {
             this.Badge(this.app.steam.appId ? 'Steam' : '客户端', '#DE2979B8')
           }
           if (this.running) {
-            this.Badge('运行中', '#CC22A06B')
+            Row({ space: 5 }) {
+              Circle().width(6).height(6).fill('#FF86EFAC')
+              Text('运行中').fontSize(10.5).fontWeight(FontWeight.Bold).fontColor('#FFFFFFFF')
+            }
+            .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+            .backgroundColor('#D916935E')
+            .border({ width: 1, color: '#38FFFFFF', radius: 12 })
+            .borderRadius(12)
           }
           if (!this.app.available) {
             this.Badge(this.app.steam ? '安装中' : '不可用', '#CCD64C4C')
@@ -228,11 +236,13 @@ export struct AppCard {
       .alignItems(HorizontalAlign.Start)
 
       Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.gearshape')).fontSize(16).fontColor([$r('app.color.text_secondary')])
+        SymbolGlyph($r('sys.symbol.gearshape')).fontSize(16)
+          .fontColor([this.hovered ? $r('app.color.accent') : $r('app.color.text_secondary')])
       }
-        .width(48)
-        .height(48)
-        .backgroundColor('#00000000')
+        .width(44)
+        .height(44)
+        .backgroundColor(this.hovered ? $r('app.color.selected_background') : '#00000000')
+        .animation({ duration: 160, curve: Curve.EaseOut })
         .id('wine-app-settings-' + this.app.id)
         .onClick(() => {
           this.onSettings(this.app);
@@ -256,12 +266,23 @@ export struct AppCard {
       .backgroundColor(this.useGlassEffect ? $r('app.color.card_glass_background') : $r('app.color.card_background'))
       .backgroundBlurStyle(this.useGlassEffect ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE)
       .borderRadius(18)
-      .border({ width: 1, color: '#15FFFFFF' })
+      .border({
+        width: this.hovered || this.running ? 1.5 : 1,
+        color: this.hovered ? $r('app.color.accent') : (this.running ? '#8022A06B' : '#18FFFFFF'),
+        radius: 18
+      })
       .clip(true)
-      .shadow({ radius: 10, color: '#18000000', offsetX: 0, offsetY: 4 })
+      .shadow({
+        radius: this.hovered ? 18 : 10,
+        color: this.hovered ? '#28000000' : '#18000000',
+        offsetX: 0,
+        offsetY: this.hovered ? 7 : 4
+      })
       .opacity(this.app.available ? 1 : 0.62)
-      .scale({ x: this.pressed ? 0.985 : 1, y: this.pressed ? 0.985 : 1 })
-      .animation({ duration: 120, curve: Curve.EaseOut })
+      .translate({ y: this.hovered && !this.pressed ? -2 : 0 })
+      .scale({ x: this.pressed ? 0.985 : this.hovered ? 1.01 : 1, y: this.pressed ? 0.985 : this.hovered ? 1.01 : 1 })
+      .animation({ duration: 160, curve: Curve.EaseOut })
+      .onHover((value: boolean): void => { this.hovered = value; })
       .onTouch((event: TouchEvent) => this.handleCardTouch(event))
       .onClick(() => this.onLaunch(this.app))
       .onVisibleAreaChange([0.1], (visible: boolean): void => {
@@ -278,12 +299,23 @@ export struct AppCard {
       .backgroundColor(this.useGlassEffect ? $r('app.color.card_glass_background') : $r('app.color.card_background'))
       .backgroundBlurStyle(this.useGlassEffect ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE)
       .borderRadius(20)
-      .border({ width: 1, color: '#14FFFFFF' })
+      .border({
+        width: this.hovered || this.running ? 1.5 : 1,
+        color: this.hovered ? $r('app.color.accent') : (this.running ? '#8022A06B' : '#18FFFFFF'),
+        radius: 20
+      })
       .clip(true)
-      .shadow({ radius: 16, color: '#22000000', offsetX: 0, offsetY: 7 })
+      .shadow({
+        radius: this.hovered ? 26 : 16,
+        color: this.hovered ? '#30000000' : '#22000000',
+        offsetX: 0,
+        offsetY: this.hovered ? 11 : 7
+      })
       .opacity(this.app.available ? 1 : 0.62)
-      .scale({ x: this.pressed ? 0.985 : 1, y: this.pressed ? 0.985 : 1 })
-      .animation({ duration: 120, curve: Curve.EaseOut })
+      .translate({ y: this.hovered && !this.pressed ? -4 : 0 })
+      .scale({ x: this.pressed ? 0.985 : this.hovered ? 1.015 : 1, y: this.pressed ? 0.985 : this.hovered ? 1.015 : 1 })
+      .animation({ duration: 180, curve: Curve.EaseOut })
+      .onHover((value: boolean): void => { this.hovered = value; })
       .onTouch((event: TouchEvent) => this.handleCardTouch(event))
       .onClick(() => this.onLaunch(this.app))
       .onVisibleAreaChange([0.1], (visible: boolean): void => {

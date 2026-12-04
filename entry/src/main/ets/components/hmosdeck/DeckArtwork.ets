@@ -26,10 +26,13 @@ export struct DeckArtwork {
       }.width('100%').height('100%').alignItems(HorizontalAlign.Start).padding(20)
         .linearGradient({ angle: 145, colors: [[this.tone(), 0], ['#151C24', 0.65], ['#0D1016', 1]] })
       if (this.source && !this.failed) {
-        // Let ArkUI decode with the original aspect ratio. A fixed decode width
-        // AND height reshaped landscape artwork before objectFit was applied.
+        // Blurred full-bleed backdrop removes flat letterbox bars on non-2:3 covers,
+        // while keeping the foreground artwork decoded at its native aspect ratio.
+        Image(this.source).width('100%').height('100%').objectFit(ImageFit.Cover)
+          .blur(20).scale({ x: 1.16, y: 1.16 }).opacity(0.6).draggable(false)
+        Column().width('100%').height('100%').backgroundColor('#2B0A0B0D')
         Image(this.source).width('100%').height('100%').objectFit(ImageFit.Contain)
-          .backgroundColor('#12171E').draggable(false)
+          .draggable(false)
           .onComplete((): void => { this.loaded = true; })
           .onError((): void => { this.failed = true; })
           .id('deck-art-' + this.appId).accessibilityText(this.name + (this.loaded ? ' 封面已加载' : ' 封面加载中'))
@@ -38,9 +41,14 @@ export struct DeckArtwork {
           .backgroundColor('#12171E').draggable(false)
           .id('deck-art-' + this.appId).accessibilityText(this.name + ' 内置封面')
       }
+      Column().width('100%').height('100%').borderRadius(14)
+        .linearGradient({ angle: 180, colors: [['#1EFFFFFF', 0], ['#00FFFFFF', 0.24], ['#00000000', 0.72], ['#52000000', 1]] })
+        .border({ width: 1, color: '#24FFFFFF', radius: 14 })
+        .hitTestBehavior(HitTestMode.None)
       if (this.badge) {
         Text(this.badge).fontSize(10).fontWeight(FontWeight.Medium).fontColor('#F2F4F7')
-          .padding({ left: 9, right: 9, top: 5, bottom: 5 }).backgroundColor('#D9121417').borderRadius(7)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 }).backgroundColor('#B8101318').borderRadius(8)
+          .border({ width: 1, color: '#26FFFFFF', radius: 8 })
           .position({ x: 10, y: 10 })
       }
     }.width('100%').height('100%').clip(true).borderRadius(14)

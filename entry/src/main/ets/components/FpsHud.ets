@@ -13,6 +13,7 @@ export struct FpsHud {
   @State private hudEnabled: boolean = false;
   @State private metrics: PerformanceHudSettings = normalizePerformanceHud();
   @State private text: string = '';
+  @State private fpsNumber: number = -1;
   private appeared: boolean = false;
   private settingsListener: ThemeSettingsListener | null = null;
   private performanceListener: PerformanceListener | null = null;
@@ -80,27 +81,51 @@ export struct FpsHud {
     try {
       const fg = testNapi.getGameFrameGenerationStatus();
       if (fg.state > 0) {
-        return Math.round(fg.presentedFps) + ' FPS' + (fg.generatedFps > 0 ? ' · 插帧' : '');
+        const value = Math.round(fg.presentedFps);
+        this.fpsNumber = Number.isFinite(value) && value >= 0 ? value : -1;
+        return value + ' FPS' + (fg.generatedFps > 0 ? ' · 插帧' : '');
       }
       const id: number = this.toplevelId > 0 ? this.toplevelId : testNapi.getDesktopRootId() as number;
       const fps: number = testNapi.getDisplayFps(id) as number;
-      return (Number.isFinite(fps) && fps >= 0 && fps <= 1000 ? Math.round(fps).toString() : '—') + ' FPS';
-    } catch (_) { return '— FPS'; }
+      if (Number.isFinite(fps) && fps >= 0 && fps <= 1000) {
+        this.fpsNumber = Math.round(fps);
+        return this.fpsNumber.toString() + ' FPS';
+      }
+      this.fpsNumber = -1;
+      return '— FPS';
+    } catch (_) {
+      this.fpsNumber = -1;
+      return '— FPS';
+    }
+  }
+
+  private statusDotColor(): string {
+    if (this.fpsNumber < 0) return '#5CC2FF';
+    if (this.fpsNumber >= 50) return '#34D399';
+    if (this.fpsNumber >= 30) return '#FBBF24';
+    return '#FF6B6B';
   }
 
   build() {
     if (this.active() && this.text.length > 0) {
-      Text(this.text)
-        .fontSize(10)
-        .maxLines(1)
-        .lineHeight(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor('#FF76FF03')
-        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-        .backgroundColor('#99000000')
-        .borderRadius(3)
-        .hitTestBehavior(HitTestMode.None)
-        .id('performance-hud')
+      Row({ space: 6 }) {
+        Circle().width(6).height(6).fill(this.statusDotColor())
+          .shadow({ radius: 5, color: this.statusDotColor() })
+        Text(this.text)
+          .fontSize(11)
+          .maxLines(1)
+          .lineHeight(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#EEF4FA')
+      }
+      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+      .backgroundColor('#B80D1118')
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .borderRadius(999)
+      .border({ width: 1, color: '#28FFFFFF', radius: 999 })
+      .shadow({ radius: 10, color: '#55000000', offsetY: 2 })
+      .hitTestBehavior(HitTestMode.None)
+      .id('performance-hud')
     }
   }
 }

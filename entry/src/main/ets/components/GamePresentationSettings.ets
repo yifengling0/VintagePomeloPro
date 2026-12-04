@@ -53,31 +53,50 @@ export struct GamePresentationSettings {
 
   build() {
     Column({ space: 12 }) {
-      Text('画面缩放').fontSize(14).fontWeight(FontWeight.Medium)
+      Text('画面缩放').fontSize(13).fontWeight(FontWeight.Medium)
         .fontColor(this.foreground()).width('100%')
-      Flex({ wrap: FlexWrap.Wrap }) {
+      Row({ space: 4 }) {
         ForEach(['linear', 'nearest', 'integer', 'fsr'], (mode: GameScaling) => {
-          GameActionButton({ label: mode === 'linear' ? '线性' : mode === 'nearest' ? '最近邻' : mode === 'integer' ? '整数缩放' : 'FSR 1.0',
-            selected: this.value.scaling === mode, controlId: 'game-scaling-' + mode, darkPanel: this.inGame,
-            onAction: (): void => this.change(mode, this.value.frameLimit) }).margin({ right: 8, bottom: 8 })
+          GameActionButton({ label: mode === 'linear' ? '线性' : mode === 'nearest' ? '最近邻' : mode === 'integer' ? '整数' : 'FSR',
+            selected: this.value.scaling === mode, controlId: 'game-scaling-' + mode, darkPanel: this.inGame, compact: true, fullWidth: true,
+            onAction: (): void => this.change(mode, this.value.frameLimit) }).layoutWeight(1)
         })
-      }.width('100%')
-      Text('画面插帧').fontSize(14).fontWeight(FontWeight.Medium)
+      }.width('100%').padding(4).borderRadius(14)
+        .backgroundColor(this.inGame ? '#12FFFFFF' : skinColor('search_background'))
+        .border({ width: 1, color: this.inGame ? '#18FFFFFF' : skinColor('card_border'), radius: 14 })
+      if (this.value.scaling === 'fsr') {
+        Column({ space: 4 }) {
+          Row() {
+            Text('FSR 锐化').fontSize(13).fontColor(this.foreground()).layoutWeight(1)
+            Text((20 - (this.value.sharpness ?? 10)).toString()).fontSize(12).fontWeight(FontWeight.Medium).fontColor('#5CC2FF')
+          }.width('100%')
+          Slider({ value: 20 - (this.value.sharpness ?? 10), min: 0, max: 20, step: 1 })
+            .selectedColor('#1A9FFF')
+            .trackColor(this.inGame ? '#26FFFFFF' : skinColor('card_border'))
+            .id('game-fsr-sharpness')
+            .onChange((value: number): void => this.change(this.value.scaling, this.value.frameLimit, 20 - Math.round(value)))
+        }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 4 }).borderRadius(12)
+          .backgroundColor(this.inGame ? '#0EFFFFFF' : skinColor('search_background'))
+          .border({ width: 1, color: this.inGame ? '#14FFFFFF' : skinColor('card_border'), radius: 12 })
+      }
+      Text('画面插帧').fontSize(13).fontWeight(FontWeight.Medium)
         .fontColor(this.foreground()).width('100%')
-      Flex({ wrap: FlexWrap.Wrap }) {
-        GameActionButton({ label: '关闭', selected: this.value.frameGeneration === 'off', controlId: 'game-framegen-off', darkPanel: this.inGame,
+      Row({ space: 4 }) {
+        GameActionButton({ label: '关闭', selected: this.value.frameGeneration === 'off', controlId: 'game-framegen-off', darkPanel: this.inGame, compact: true, fullWidth: true,
           onAction: (): void => this.change(this.value.scaling, this.value.frameLimit, this.value.sharpness ?? 10, 'off') })
-          .margin({ right: 8, bottom: 8 })
-        GameActionButton({ label: 'Win-FG 2×', selected: this.value.frameGeneration === 'x2', controlId: 'game-framegen-x2', darkPanel: this.inGame,
+          .layoutWeight(1)
+        GameActionButton({ label: 'Win-FG 2×', selected: this.value.frameGeneration === 'x2', controlId: 'game-framegen-x2', darkPanel: this.inGame, compact: true, fullWidth: true,
           onAction: (): void => this.change(this.value.scaling, this.value.frameLimit, this.value.sharpness ?? 10, 'x2') })
-          .margin({ right: 8, bottom: 8 })
-        GameActionButton({ label: '鸿蒙 GPU 超帧（试验）',
+          .layoutWeight(1)
+        GameActionButton({ label: '鸿蒙超帧',
           selected: this.value.frameGeneration === 'harmonyGpu' && this.harmonyBlockReason.length === 0,
           disabled: this.harmonyBlockReason.length > 0,
-          controlId: 'game-framegen-harmony', darkPanel: this.inGame,
+          controlId: 'game-framegen-harmony', darkPanel: this.inGame, compact: true, fullWidth: true,
           onAction: (): void => this.change(this.value.scaling, this.value.frameLimit, this.value.sharpness ?? 10, 'harmonyGpu') })
-          .margin({ bottom: 8 })
-      }.width('100%')
+          .layoutWeight(1)
+      }.width('100%').padding(4).borderRadius(14)
+        .backgroundColor(this.inGame ? '#12FFFFFF' : skinColor('search_background'))
+        .border({ width: 1, color: this.inGame ? '#18FFFFFF' : skinColor('card_border'), radius: 14 })
       if (this.harmonyBlockReason.length > 0 || this.value.frameGeneration === 'harmonyGpu') {
         Text(this.harmonyBlockReason || '需要匹配的深度和相机数据')
           .fontSize(12).fontColor(this.secondary()).width('100%')
@@ -85,37 +104,33 @@ export struct GamePresentationSettings {
       if (this.inGame && this.value.frameGeneration !== 'off') {
         Column({ space: 4 }) {
           if (this.harmonyBlockReason.length === 0 || this.value.frameGeneration !== 'harmonyGpu') {
-            Text(this.fgStatus).fontSize(12).fontColor(this.secondary()).width('100%').id('game-framegen-status')
+            Text(this.fgStatus).fontSize(12).fontColor('#9BD5FF').width('100%').id('game-framegen-status')
           }
           if (this.fgRates.length > 0) {
-            Text(this.fgRates).fontSize(12).fontColor(this.foreground()).width('100%').id('game-framegen-rates')
+            Text(this.fgRates).fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.foreground()).width('100%').id('game-framegen-rates')
           }
           if (this.fgGpuTime.length > 0) {
             Text(this.fgGpuTime).fontSize(12).fontColor(this.secondary()).width('100%').id('game-framegen-gpu-time')
           }
-        }.width('100%')
+        }.width('100%').padding(10).borderRadius(12)
+          .backgroundColor('#161A9FFF').border({ width: 1, color: '#331A9FFF', radius: 12 })
       }
       Text('改善画面流畅度，实际效果取决于设备和游戏；不改变游戏逻辑及输入帧率。')
-        .fontSize(12).fontColor(this.secondary()).width('100%')
-      if (this.value.scaling === 'fsr') {
-        Text('FSR 锐化 · ' + (20 - (this.value.sharpness ?? 10))).fontSize(14)
-          .fontColor(this.foreground())
-        Slider({ value: 20 - (this.value.sharpness ?? 10), min: 0, max: 20, step: 1 })
-          .id('game-fsr-sharpness')
-          .onChange((value: number): void => this.change(this.value.scaling, this.value.frameLimit, 20 - Math.round(value)))
-      }
-      Text('帧率上限').fontSize(14).fontWeight(FontWeight.Medium)
+        .fontSize(11).fontColor(this.secondary()).width('100%')
+      Text('帧率上限').fontSize(13).fontWeight(FontWeight.Medium)
         .fontColor(this.foreground()).width('100%')
-      Flex({ wrap: FlexWrap.Wrap }) {
+      Row({ space: 4 }) {
         ForEach([0, 30, 60], (fps: number) => {
           GameActionButton({ label: fps === 0 ? '跟随屏幕' : fps + ' FPS', selected: this.value.frameLimit === fps,
-            controlId: 'game-limit-' + fps, darkPanel: this.inGame, onAction: (): void => this.change(this.value.scaling, fps) })
-            .margin({ right: 8, bottom: 8 })
+            controlId: 'game-limit-' + fps, darkPanel: this.inGame, compact: true, fullWidth: true,
+            onAction: (): void => this.change(this.value.scaling, fps) }).layoutWeight(1)
         })
-      }.width('100%')
+      }.width('100%').padding(4).borderRadius(14)
+        .backgroundColor(this.inGame ? '#12FFFFFF' : skinColor('search_background'))
+        .border({ width: 1, color: this.inGame ? '#18FFFFFF' : skinColor('card_border'), radius: 14 })
       Text(this.inGame ? '调整实时生效，画面设置按游戏保存。' :
         '默认设置在下次启动时使用。游戏运行时可在画面侧栏实时调整缩放、FSR 和限帧。')
-        .fontSize(12).fontColor(this.secondary()).width('100%')
+        .fontSize(11).fontColor(this.secondary()).width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }
