@@ -51,7 +51,10 @@ mapfile -t patches < <(find "$PATCH_ROOT" -maxdepth 1 -type f -name '*.patch' -p
 [ "${#patches[@]}" -gt 0 ] || err "VKD3D-Proton patch series is empty"
 patch_series_sha="$(sha256sum "${patches[@]}" | sha256sum | awk '{print $1}')"
 patch_head="$(sed -n '1s/^From \([0-9a-f]\{40\}\) .*/\1/p' "${patches[${#patches[@]}-1]}")"
-[ -n "$patch_head" ] || err "Cannot read VKD3D-Proton patch-series head"
+# Raw diffs do not carry a format-patch commit ID. Use the file hash as their identity.
+if [ -z "$patch_head" ]; then
+    patch_head="$(git hash-object --no-filters "${patches[${#patches[@]}-1]}")"
+fi
 source_id="$base_commit-$patch_series_sha"
 
 if [ ! -f "$SOURCE_STAMP" ] || [ "$(cat "$SOURCE_STAMP")" != "$source_id" ]; then

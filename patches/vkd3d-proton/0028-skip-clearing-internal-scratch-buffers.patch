@@ -1,0 +1,19 @@
+Subject: [PATCH] vkd3d: skip clearing internal command allocator scratch buffers
+
+Pooled scratch ranges are initialized by their consumers before use.
+Avoid queuing a redundant zero-fill for newly allocated scratch buffers.
+
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -2431,7 +2431,9 @@
+     alloc_info.heap_desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+     alloc_info.heap_desc.SizeInBytes = size;
+     alloc_info.heap_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+-    alloc_info.heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
++    /* Scratch buffers are pooled and reused without clearing. Each
++     * consumer initializes the range it uses before reading it. */
++    alloc_info.heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
+ 
+     if (FAILED(hr = vkd3d_allocate_heap_memory(device, &device->memory_allocator,
+             &alloc_info, &scratch->allocation)))

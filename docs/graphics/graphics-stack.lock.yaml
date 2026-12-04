@@ -791,6 +791,10 @@
       {
         "path": "patches/vkd3d-proton/0027-copy-packed-texture-regions-into-emulated-bc-images.patch",
         "sha256": "11367088a4009d8835a49de19dda16a0d011250332b8f9c89609fbc4292be741"
+      },
+      {
+        "path": "patches/vkd3d-proton/0028-skip-clearing-internal-scratch-buffers.patch",
+        "sha256": "488584fa2959ba210b5685a3eade9edc5124bf40d8e876e9cdd86a7c25bf5974"
       }
     ],
     "wlroots": [
