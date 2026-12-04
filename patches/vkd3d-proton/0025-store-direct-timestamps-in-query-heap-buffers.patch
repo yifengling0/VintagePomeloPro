@@ -1,0 +1,87 @@
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -1814,7 +1814,8 @@
+ #define VKD3D_QUERY_TYPE_INDEX_TRANSFORM_FEEDBACK (2u)
+ #define VKD3D_QUERY_TYPE_INDEX_RT_COMPACTED_SIZE (3u)
+ #define VKD3D_QUERY_TYPE_INDEX_RT_SERIALIZE_SIZE (4u)
+-#define VKD3D_VIRTUAL_QUERY_TYPE_COUNT (5u)
++#define VKD3D_QUERY_TYPE_INDEX_TIMESTAMP (5u)
++#define VKD3D_VIRTUAL_QUERY_TYPE_COUNT (6u)
+ #define VKD3D_VIRTUAL_QUERY_POOL_COUNT (128u)
+ 
+ struct vkd3d_query_pool
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -2528,6 +2528,11 @@
+ 
+     switch (type_index)
+     {
++        case VKD3D_QUERY_TYPE_INDEX_TIMESTAMP:
++            pool_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
++            pool_info.queryCount = 32;
++            break;
++
+         case VKD3D_QUERY_TYPE_INDEX_OCCLUSION:
+             /* Expect a large number of occlusion queries
+              * to be used within a single command list */
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -6734,7 +6734,8 @@
+     object->device = device;
+     object->desc = *desc;
+ 
+-    if (!d3d12_query_heap_type_is_inline(desc->Type))
++    if (!d3d12_query_heap_type_is_inline(desc->Type) &&
++            !(desc->Type == D3D12_QUERY_HEAP_TYPE_TIMESTAMP && vkd3d_winehua_uses_direct_vulkan()))
+     {
+         pool_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+         pool_info.pNext = NULL;
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -9010,6 +9010,29 @@
+         else
+             VK_CALL(vkCmdEndQuery(list->vk_command_buffer, query_heap->vk_query_pool, index));
+     }
++    else if (type == D3D12_QUERY_TYPE_TIMESTAMP && query_heap->vk_buffer)
++    {
++        VkQueryPool pool;
++        uint32_t slot;
++        VkMemoryBarrier barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
++                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT};
++        if (!d3d12_command_allocator_allocate_query_from_type_index(list->allocator,
++                VKD3D_QUERY_TYPE_INDEX_TIMESTAMP, &pool, &slot))
++        {
++            d3d12_command_list_mark_as_invalid(list, "Failed to allocate timestamp query.");
++            return;
++        }
++        d3d12_command_list_end_current_render_pass(list, true);
++        VK_CALL(vkCmdResetQueryPool(list->vk_command_buffer, pool, slot, 1));
++        VK_CALL(vkCmdWriteTimestamp(list->vk_command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, slot));
++        VK_CALL(vkCmdPipelineBarrier(list->vk_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, NULL, 0, NULL));
++        VK_CALL(vkCmdCopyQueryPoolResults(list->vk_command_buffer, pool, slot, 1,
++                query_heap->vk_buffer, (VkDeviceSize)index * sizeof(uint64_t), sizeof(uint64_t),
++                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
++        VK_CALL(vkCmdPipelineBarrier(list->vk_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, NULL, 0, NULL));
++    }
+     else if (type == D3D12_QUERY_TYPE_TIMESTAMP)
+     {
+         if (!d3d12_command_list_reset_query(list, query_heap->vk_query_pool, index))
+@@ -9140,9 +9163,9 @@
+     d3d12_command_list_track_query_heap(list, query_heap);
+     d3d12_command_list_end_current_render_pass(list, true);
+ 
+-    if (d3d12_query_heap_type_is_inline(query_heap->desc.Type))
+-    {
+-        if (!d3d12_command_list_gather_pending_queries(list))
++    if (query_heap->vk_buffer)
++    {
++        if (type != D3D12_QUERY_TYPE_TIMESTAMP && !d3d12_command_list_gather_pending_queries(list))
+         {
+             d3d12_command_list_mark_as_invalid(list, "Failed to gather virtual queries.\n");
+             return;

@@ -779,6 +779,14 @@
       {
         "path": "patches/vkd3d-proton/0024-decode-unsupported-direct-bc-textures.patch",
         "sha256": "130dec4f43fc7e71c340faadc240e3b77038ffcdde3c133e782a027afc45e36c"
+      },
+      {
+        "path": "patches/vkd3d-proton/0025-store-direct-timestamps-in-query-heap-buffers.patch",
+        "sha256": "4673f7b197d6acfba510cd20fc6f8650e0b3e2dcc7414f47813ddde4b85d042c"
+      },
+      {
+        "path": "patches/vkd3d-proton/0026-retire-mapped-descriptor-tables-with-command-allocators.patch",
+        "sha256": "4372ba051af63a0e2891b6e0097e03e08d95a5a5ea71ca926441927684c78d6d"
       }
     ],
     "wlroots": [

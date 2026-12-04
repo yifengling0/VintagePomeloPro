@@ -1,0 +1,598 @@
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -1202,10 +1202,20 @@
+     pfn_vkd3d_host_mapping_copy_template_single copy_template_single;
+ };
+ 
++#define VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE 2048u
++
+ struct d3d12_mapped_table
+ {
+     uint32_t first, count, physical;
+-    struct d3d12_mapped_table *next;
++    struct d3d12_descriptor_heap *heap;
++    unsigned int refs;
++    struct d3d12_mapped_table *next, **previous;
++};
++
++struct d3d12_table_reference
++{
++    struct d3d12_mapped_table *table;
++    struct d3d12_table_reference *next;
+ };
+ 
+ struct d3d12_descriptor_heap
+@@ -1217,12 +1227,9 @@
+     D3D12_DESCRIPTOR_HEAP_DESC desc;
+     D3D12_CPU_DESCRIPTOR_HANDLE cpu_va;
+     uint32_t vk_descriptor_count;
+-    uint32_t *logical_slots;
++    struct d3d12_descriptor_heap **shadow_pages;
+     uint8_t *owned_slots;
+-    uint32_t reserve_start;
+-    /* Outer occupied slots never become free until heap destruction. */
+-    uint32_t first_free[2], end_free[2];
+-    uint32_t used_slots, reserve_used, table_slots;
++    uint32_t next_slot, used_slots;
+     bool map_pressure_reported;
+     pthread_mutex_t map_lock, update_lock;
+     struct d3d12_mapped_table *mapped_tables;
+@@ -1307,8 +1314,10 @@
+     return split;
+ }
+ 
+-bool d3d12_map_range(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count, uint32_t *physical);
+-bool d3d12_map_table(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count, uint32_t *physical);
++struct d3d12_command_allocator;
++void d3d12_release_mapped_tables(struct d3d12_command_allocator *allocator);
++bool d3d12_map_table(struct d3d12_descriptor_heap *heap, struct d3d12_command_allocator *allocator,
++        uint32_t first, uint32_t count, uint32_t *physical);
+ void d3d12_publish_writes(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count);
+ bool d3d12_translate_cpu(vkd3d_cpu_descriptor_va_t *va, uint32_t count);
+ bool d3d12_desc_check_backing(const struct d3d12_desc_split *desc, uint32_t count);
+@@ -1830,6 +1839,7 @@
+ struct d3d12_command_allocator
+ {
+     ID3D12CommandAllocator ID3D12CommandAllocator_iface;
++    struct d3d12_table_reference *mapped_tables;
+     LONG refcount;
+ 
+     D3D12_COMMAND_LIST_TYPE type;
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -3945,7 +3945,7 @@
+         struct d3d12_desc_split *original)
+ {
+     *original = d3d12_desc_decode_va(descriptor->ptr);
+-    if (!original->heap->logical_slots)
++    if (!original->heap->shadow_pages)
+         return true;
+     pthread_mutex_lock(&original->heap->update_lock);
+     if (d3d12_translate_cpu(&descriptor->ptr, 1))
+@@ -3957,7 +3957,7 @@
+ 
+ static void d3d12_device_finish_write(const struct d3d12_desc_split *original)
+ {
+-    if (original->heap->logical_slots)
++    if (original->heap->shadow_pages)
+     {
+         d3d12_publish_writes(original->heap, original->offset, 1);
+         pthread_mutex_unlock(&original->heap->update_lock);
+@@ -4091,15 +4091,14 @@
+         UINT descriptor_count)
+ {
+     struct d3d12_desc_split destination;
+-    vkd3d_cpu_descriptor_va_t physical_dst = dst.ptr, physical_src = src.ptr;
+-    unsigned int i;
++    unsigned int copied = 0;
+     if (!descriptor_count)
+         return;
+     destination = d3d12_desc_decode_va(dst.ptr);
+-    if (destination.heap->logical_slots)
++    if (destination.heap->shadow_pages)
+     {
+         /* D3D12 requires a non-shader-visible source for descriptor copies. */
+-        if (d3d12_desc_decode_va(src.ptr).heap->logical_slots ||
++        if (d3d12_desc_decode_va(src.ptr).heap->shadow_pages ||
+                 destination.offset >= destination.heap->desc.NumDescriptors ||
+                 descriptor_count > destination.heap->desc.NumDescriptors - destination.offset)
+         {
+@@ -4107,25 +4106,21 @@
+             return;
+         }
+         pthread_mutex_lock(&destination.heap->update_lock);
+-        if (d3d12_translate_cpu(&physical_dst, descriptor_count))
+-        {
+-            d3d12_desc_copy(physical_dst, physical_src, descriptor_count, heap_type, device);
+-            d3d12_publish_writes(destination.heap, destination.offset, descriptor_count);
+-        }
+-        else
+-        {
+-            for (i = 0; i < descriptor_count; ++i)
++        while (copied < descriptor_count)
++        {
++            uint32_t logical = destination.offset + copied;
++            uint32_t chunk = min(descriptor_count - copied,
++                    VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE - logical % VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE);
++            size_t offset = (size_t)copied * VKD3D_RESOURCE_DESC_INCREMENT;
++            vkd3d_cpu_descriptor_va_t physical_dst = dst.ptr + offset;
++            if (!d3d12_translate_cpu(&physical_dst, chunk))
+             {
+-                physical_dst = dst.ptr + (size_t)i * VKD3D_RESOURCE_DESC_INCREMENT;
+-                if (!d3d12_translate_cpu(&physical_dst, 1))
+-                {
+-                    d3d12_device_mark_as_removed(device, E_OUTOFMEMORY, "No backing for descriptor copy.");
+-                    break;
+-                }
+-                d3d12_desc_copy(physical_dst, src.ptr + (size_t)i * VKD3D_RESOURCE_DESC_INCREMENT,
+-                        1, heap_type, device);
+-                d3d12_publish_writes(destination.heap, destination.offset + i, 1);
++                d3d12_device_mark_as_removed(device, E_OUTOFMEMORY, "No backing for descriptor copy.");
++                break;
+             }
++            d3d12_desc_copy(physical_dst, src.ptr + offset, chunk, heap_type, device);
++            d3d12_publish_writes(destination.heap, logical, chunk);
++            copied += chunk;
+         }
+         pthread_mutex_unlock(&destination.heap->update_lock);
+         return;
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -3349,139 +3349,80 @@
+         vkd3d_view_destroy(view, device);
+ }
+ 
+-/* Mappings remain valid for the heap lifetime. Each search cursor trims only
+- * occupied endpoints, so smaller requests can still reuse interior holes. */
+-static bool d3d12_find_slot_run(const uint8_t *owned, uint32_t begin, uint32_t end,
+-        uint32_t count, bool backwards, uint32_t *physical)
++/* The host copy keeps the full D3D12 address space. A shader-visible slot
++ * is needed only while a command allocator can still replay its table. */
++static vkd3d_cpu_descriptor_va_t d3d12_physical_va(const struct d3d12_descriptor_heap *heap, uint32_t index)
++{
++    return heap->cpu_va.ptr + (size_t)index * VKD3D_RESOURCE_DESC_INCREMENT;
++}
++
++bool d3d12_translate_cpu(vkd3d_cpu_descriptor_va_t *va, uint32_t count)
++{
++    struct d3d12_desc_split d = d3d12_desc_decode_va(*va);
++    struct d3d12_descriptor_heap *heap = d.heap;
++    struct d3d12_descriptor_heap **page;
++    D3D12_DESCRIPTOR_HEAP_DESC desc;
++    uint32_t index = d.offset % VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE;
++    if (!heap->shadow_pages)
++        return true;
++    if (!count || d.offset >= heap->desc.NumDescriptors || count > heap->desc.NumDescriptors - d.offset ||
++            count > VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE - index)
++        return false;
++    pthread_mutex_lock(&heap->map_lock);
++    page = &heap->shadow_pages[d.offset / VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE];
++    if (!*page)
++    {
++        desc = heap->desc;
++        desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
++        desc.NumDescriptors = min(VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE, heap->desc.NumDescriptors - (d.offset - index));
++        if (FAILED(d3d12_descriptor_heap_create(heap->device, &desc, page)))
++        {
++            pthread_mutex_unlock(&heap->map_lock);
++            return false;
++        }
++    }
++    *va = d3d12_physical_va(*page, index);
++    pthread_mutex_unlock(&heap->map_lock);
++    return true;
++}
++
++static void d3d12_copy_shadow_slot(struct d3d12_descriptor_heap *heap, uint32_t logical, uint32_t physical)
++{
++    struct d3d12_descriptor_heap *page = heap->shadow_pages[logical / VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE];
++    d3d12_desc_copy_single(d3d12_physical_va(heap, physical),
++            d3d12_physical_va(page, logical % VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE), heap->device);
++}
++
++static bool d3d12_find_slot_run(const uint8_t *owned, uint32_t begin, uint32_t end, uint32_t count, uint32_t *physical)
+ {
+     uint32_t i, run = 0;
+-    if (count > end - begin)
+-        return false;
+-    for (i = 0; i < end - begin; ++i)
+-    {
+-        uint32_t slot = backwards ? end - 1 - i : begin + i;
+-        run = owned[slot] ? 0 : run + 1;
++    for (i = begin; i < end; ++i)
++    {
++        run = owned[i] ? 0 : run + 1;
+         if (run == count)
+         {
+-            *physical = backwards ? slot : slot + 1 - count;
++            *physical = i + 1 - count;
+             return true;
+         }
+     }
+     return false;
+ }
+ 
+-static bool d3d12_find_dynamic_run(struct d3d12_descriptor_heap *heap, uint32_t count,
+-        bool table_copy, uint32_t *physical)
+-{
+-    int region;
+-    for (region = 1; region >= 0; --region)
+-    {
+-        uint32_t *first = &heap->first_free[region], *end = &heap->end_free[region];
+-        while (*first < *end && heap->owned_slots[*first])
+-            ++*first;
+-        while (*end > *first && heap->owned_slots[*end - 1])
+-            --*end;
+-        if (d3d12_find_slot_run(heap->owned_slots, *first, *end, count, table_copy, physical))
+-            return true;
+-    }
+-    /* A contiguous run may straddle the soft boundary. */
+-    if (heap->end_free[0] == heap->reserve_start && heap->first_free[1] == heap->reserve_start)
+-        return d3d12_find_slot_run(heap->owned_slots, heap->first_free[0], heap->end_free[1],
+-                count, table_copy, physical);
+-    return false;
+-}
+-
+-static void d3d12_report_map_pressure(struct d3d12_descriptor_heap *heap,
+-        uint32_t first, uint32_t count, const char *operation)
+-{
+-    uint32_t i, run = 0, largest = 0;
+-    if (heap->map_pressure_reported)
+-        return;
+-    heap->map_pressure_reported = true;
+-    for (i = 0; i < heap->vk_descriptor_count; ++i)
+-    {
+-        run = heap->owned_slots[i] ? 0 : run + 1;
+-        largest = max(largest, run);
+-    }
+-    WARN("Descriptor reserve %s logical=%u count=%u free=%u largest=%u reserve_used=%u table_slots=%u.\n",
+-            operation, first, count, heap->vk_descriptor_count - heap->used_slots, largest,
+-            heap->reserve_used, heap->table_slots);
+-}
+-
+-static bool d3d12_map_range_locked(struct d3d12_descriptor_heap *heap,
++bool d3d12_map_table(struct d3d12_descriptor_heap *heap, struct d3d12_command_allocator *allocator,
+         uint32_t first, uint32_t count, uint32_t *physical)
+ {
+-    const uint32_t capacity = heap->vk_descriptor_count;
+-    uint32_t i, candidate = first;
+-    bool anchored = false, identity;
+-
+-    if (!count || count > capacity || first >= heap->desc.NumDescriptors ||
++    struct d3d12_mapped_table *table;
++    struct d3d12_table_reference *ref;
++    uint32_t i, start;
++    bool ok = false;
++    if (!count || count > heap->vk_descriptor_count || first >= heap->desc.NumDescriptors ||
+             count > heap->desc.NumDescriptors - first)
+         return false;
+-    if (count == 1 && heap->logical_slots[first])
+-    {
+-        *physical = heap->logical_slots[first] - 1;
+-        return true;
+-    }
+-    for (i = 0; i < count; ++i)
+-    {
+-        uint32_t entry = heap->logical_slots[first + i];
+-        if (!entry)
+-            continue;
+-        if (entry - 1 < i || (anchored && entry - 1 - i != candidate))
+-            return false;
+-        candidate = entry - 1 - i;
+-        anchored = true;
+-    }
+-
+-    identity = first < heap->reserve_start && first <= capacity - count;
+-    if ((anchored || identity) && candidate <= capacity - count)
+-    {
+-        for (i = 0; i < count; ++i)
+-            if (heap->owned_slots[candidate + i] && !heap->logical_slots[first + i])
+-                break;
+-        if (i == count)
+-            goto assign;
+-    }
+-    if (anchored || !d3d12_find_dynamic_run(heap, count, false, &candidate))
+-        return false;
+-
+-assign:
+-    for (i = 0; i < count; ++i)
+-    {
+-        if (heap->logical_slots[first + i])
+-            continue;
+-        heap->logical_slots[first + i] = candidate + i + 1;
+-        heap->owned_slots[candidate + i] = 1;
+-        ++heap->used_slots;
+-        heap->reserve_used += candidate + i >= heap->reserve_start;
+-    }
+-    *physical = candidate;
+-    return true;
+-}
+-
+-/* Maintain a contiguous copy for a bounded root table only when its primary
+- * slots cannot be addressed with one base. Both base and copies stay stable
+- * until heap destruction, including while command buffers are in flight. */
+-static vkd3d_cpu_descriptor_va_t d3d12_physical_va(const struct d3d12_descriptor_heap *heap, uint32_t index)
+-{
+-    return heap->cpu_va.ptr + (size_t)index * VKD3D_RESOURCE_DESC_INCREMENT;
+-}
+-
+-bool d3d12_map_table(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count, uint32_t *physical)
+-{
+-    uint32_t i, primary, result;
+-    struct d3d12_mapped_table *table;
+-    bool ok = false;
+-
+     pthread_mutex_lock(&heap->update_lock);
+-    pthread_mutex_lock(&heap->map_lock);
+-    if (!count || count > heap->vk_descriptor_count || first >= heap->desc.NumDescriptors ||
+-            count > heap->desc.NumDescriptors - first)
+-        goto done;
+-    for (table = heap->mapped_tables; table; table = table->next)
+-    {
+-        if (first >= table->first && first - table->first < table->count &&
++    for (ref = allocator->mapped_tables; ref; ref = ref->next)
++    {
++        table = ref->table;
++        if (heap == table->heap && first >= table->first && first - table->first < table->count &&
+                 count <= table->count - (first - table->first))
+         {
+             *physical = table->physical + first - table->first;
+@@ -3489,92 +3430,96 @@
+             goto done;
+         }
+     }
+-
+-    if (d3d12_map_range_locked(heap, first, count, physical))
+-    {
+-        ok = true;
++    if (!(ref = vkd3d_malloc(sizeof(*ref))))
+         goto done;
+-    }
+-    for (i = 0; i < count; ++i)
+-        if (!d3d12_map_range_locked(heap, first + i, 1, &primary))
+-            goto done;
+-    if (!d3d12_find_dynamic_run(heap, count, true, &result) || !(table = vkd3d_malloc(sizeof(*table))))
++    for (table = heap->mapped_tables; table; table = table->next)
++    {
++        if (first >= table->first && first - table->first < table->count &&
++                count <= table->count - (first - table->first))
++            goto retain;
++    }
++    if (count > heap->vk_descriptor_count - heap->used_slots ||
++            (!d3d12_find_slot_run(heap->owned_slots, heap->next_slot, heap->vk_descriptor_count, count, &start) &&
++             !d3d12_find_slot_run(heap->owned_slots, 0, heap->vk_descriptor_count, count, &start)) ||
++            !(table = vkd3d_malloc(sizeof(*table))))
++    {
++        vkd3d_free(ref);
+         goto done;
+-    heap->used_slots += count;
+-    heap->table_slots += count;
+-    heap->reserve_used += result + count - max(result, min(heap->reserve_start, result + count));
+-    memset(heap->owned_slots + result, 1, count);
+-    for (i = 0; i < count; ++i)
+-    {
+-        primary = heap->logical_slots[first + i] - 1;
+-        if (heap->initialized[primary])
+-            d3d12_desc_copy_single(d3d12_physical_va(heap, result + i), d3d12_physical_va(heap, primary), heap->device);
+-    }
++    }
++    table->heap = heap;
++    table->refs = 0;
+     table->first = first;
+     table->count = count;
+-    table->physical = result;
++    table->physical = start;
+     table->next = heap->mapped_tables;
++    table->previous = &heap->mapped_tables;
++    if (table->next)
++        table->next->previous = &table->next;
+     heap->mapped_tables = table;
+-    *physical = result;
++    ID3D12DescriptorHeap_AddRef(&heap->ID3D12DescriptorHeap_iface);
++    memset(heap->owned_slots + start, 1, count);
++    heap->used_slots += count;
++    heap->next_slot = start + count;
++    for (i = 0; i < count; ++i)
++        if (heap->initialized[first + i])
++            d3d12_copy_shadow_slot(heap, first + i, start + i);
++    if (!heap->map_pressure_reported && first < heap->vk_descriptor_count && count > heap->vk_descriptor_count - first)
++    {
++        INFO("Mapped descriptor table first=%u count=%u physical=%u live=%u.\n", first, count, start, heap->used_slots);
++        heap->map_pressure_reported = true;
++    }
++retain:
++    ++table->refs;
++    ref->table = table;
++    ref->next = allocator->mapped_tables;
++    allocator->mapped_tables = ref;
++    *physical = table->physical + (first - table->first);
+     ok = true;
+ done:
+-    if (!ok)
+-        d3d12_report_map_pressure(heap, first, count, "table");
+-    pthread_mutex_unlock(&heap->map_lock);
+     pthread_mutex_unlock(&heap->update_lock);
+     return ok;
+ }
+ 
+ void d3d12_publish_writes(struct d3d12_descriptor_heap *heap, uint32_t first, uint32_t count)
+ {
+-    uint32_t i, primary, begin, end;
+     struct d3d12_mapped_table *table;
+-
+-    for (i = first; i < first + count; ++i)
+-        heap->initialized[heap->logical_slots[i] - 1] = 1;
++    uint32_t i, end;
++    memset(heap->initialized + first, 1, count);
+     for (table = heap->mapped_tables; table; table = table->next)
+     {
+-        begin = max(first, table->first);
+         end = min(first + count, table->first + table->count);
+-        for (i = begin; i < end; ++i)
+-        {
+-            primary = heap->logical_slots[i] - 1;
+-            d3d12_desc_copy_single(d3d12_physical_va(heap, table->physical + i - table->first),
+-                    d3d12_physical_va(heap, primary), heap->device);
+-        }
+-    }
+-}
+-
+-
+-bool d3d12_map_range(struct d3d12_descriptor_heap *heap,
+-        uint32_t first, uint32_t count, uint32_t *physical)
+-{
+-    bool ok;
+-    if (!heap->logical_slots)
+-    {
+-        *physical = first;
+-        return true;
+-    }
+-    pthread_mutex_lock(&heap->map_lock);
+-    ok = d3d12_map_range_locked(heap, first, count, physical);
+-    if (!ok && count == 1)
+-        d3d12_report_map_pressure(heap, first, count, "write");
+-    pthread_mutex_unlock(&heap->map_lock);
+-    return ok;
+-}
+-
+-bool d3d12_translate_cpu(vkd3d_cpu_descriptor_va_t *va, uint32_t count)
+-{
+-    struct d3d12_desc_split d = d3d12_desc_decode_va(*va);
+-    uint32_t physical;
+-    if (!d.heap->logical_slots)
+-        return true;
+-    if (!d3d12_map_range(d.heap, d.offset, count, &physical))
+-        return false;
+-    *va = d.heap->cpu_va.ptr + (size_t)physical * VKD3D_RESOURCE_DESC_INCREMENT;
+-    return true;
+-}
+-
++        for (i = max(first, table->first); i < end; ++i)
++            d3d12_copy_shadow_slot(heap, i, table->physical + (i - table->first));
++    }
++}
++
++void d3d12_release_mapped_tables(struct d3d12_command_allocator *allocator)
++{
++    struct d3d12_table_reference *ref;
++    struct d3d12_mapped_table *table;
++    struct d3d12_descriptor_heap *heap;
++    while ((ref = allocator->mapped_tables))
++    {
++        allocator->mapped_tables = ref->next;
++        table = ref->table;
++        heap = table->heap;
++        vkd3d_free(ref);
++        pthread_mutex_lock(&heap->update_lock);
++        if (--table->refs)
++        {
++            pthread_mutex_unlock(&heap->update_lock);
++            continue;
++        }
++        *table->previous = table->next;
++        if (table->next)
++            table->next->previous = table->previous;
++        memset(heap->owned_slots + table->physical, 0, table->count);
++        heap->used_slots -= table->count;
++        pthread_mutex_unlock(&heap->update_lock);
++        ID3D12DescriptorHeap_Release(&heap->ID3D12DescriptorHeap_iface);
++        vkd3d_free(table);
++    }
++}
+ 
+ bool d3d12_desc_check_backing(const struct d3d12_desc_split *desc, uint32_t count)
+ {
+@@ -6341,17 +6286,15 @@
+             pthread_mutex_destroy(&descriptor_heap->map_lock);
+             return E_OUTOFMEMORY;
+         }
+-        descriptor_heap->reserve_start = vk_descriptor_count - vk_descriptor_count / 16;
+-        descriptor_heap->end_free[0] = descriptor_heap->first_free[1] = descriptor_heap->reserve_start;
+-        descriptor_heap->end_free[1] = vk_descriptor_count;
+-        descriptor_heap->initialized = vkd3d_calloc(vk_descriptor_count, sizeof(uint8_t));
+-        descriptor_heap->logical_slots = vkd3d_calloc(desc->NumDescriptors, sizeof(uint32_t));
++        descriptor_heap->initialized = vkd3d_calloc(desc->NumDescriptors, sizeof(uint8_t));
++        descriptor_heap->shadow_pages = vkd3d_calloc((desc->NumDescriptors + VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE - 1) /
++                VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE, sizeof(*descriptor_heap->shadow_pages));
+         descriptor_heap->owned_slots = vkd3d_calloc(vk_descriptor_count, sizeof(uint8_t));
+-        if (!descriptor_heap->logical_slots || !descriptor_heap->owned_slots || !descriptor_heap->initialized)
++        if (!descriptor_heap->shadow_pages || !descriptor_heap->owned_slots || !descriptor_heap->initialized)
+         {
+             pthread_mutex_destroy(&descriptor_heap->update_lock);
+             vkd3d_free(descriptor_heap->initialized);
+-            vkd3d_free(descriptor_heap->logical_slots);
++            vkd3d_free(descriptor_heap->shadow_pages);
+             vkd3d_free(descriptor_heap->owned_slots);
+             pthread_mutex_destroy(&descriptor_heap->map_lock);
+             return E_OUTOFMEMORY;
+@@ -6554,20 +6497,17 @@
+     const struct vkd3d_vk_device_procs *vk_procs = &descriptor_heap->device->vk_procs;
+     struct d3d12_device *device = descriptor_heap->device;
+ 
+-    if (descriptor_heap->logical_slots)
+-    {
+-        INFO("Descriptor reserve summary used=%u reserve_used=%u table_slots=%u physical=%u.\n",
+-                descriptor_heap->used_slots, descriptor_heap->reserve_used,
+-                descriptor_heap->table_slots, descriptor_heap->vk_descriptor_count);
+-        while (descriptor_heap->mapped_tables)
+-        {
+-            struct d3d12_mapped_table *next = descriptor_heap->mapped_tables->next;
+-            vkd3d_free(descriptor_heap->mapped_tables);
+-            descriptor_heap->mapped_tables = next;
+-        }
++    if (descriptor_heap->shadow_pages)
++    {
++        uint32_t page, count = (descriptor_heap->desc.NumDescriptors + VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE - 1) /
++                VKD3D_DESCRIPTOR_SHADOW_PAGE_SIZE;
++        assert(!descriptor_heap->mapped_tables);
++        for (page = 0; page < count; ++page)
++            if (descriptor_heap->shadow_pages[page])
++                ID3D12DescriptorHeap_Release(&descriptor_heap->shadow_pages[page]->ID3D12DescriptorHeap_iface);
+         vkd3d_free(descriptor_heap->initialized);
+         pthread_mutex_destroy(&descriptor_heap->update_lock);
+-        vkd3d_free(descriptor_heap->logical_slots);
++        vkd3d_free(descriptor_heap->shadow_pages);
+         vkd3d_free(descriptor_heap->owned_slots);
+         pthread_mutex_destroy(&descriptor_heap->map_lock);
+     }
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -1483,6 +1483,8 @@
+     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+     unsigned int i;
+ 
++    d3d12_release_mapped_tables(allocator);
++
+     for (i = 0; i < VKD3D_DESCRIPTOR_POOL_TYPE_COUNT; i++)
+     {
+         d3d12_command_allocator_free_descriptor_pool_cache(allocator,
+@@ -1828,6 +1830,7 @@
+     HRESULT hr;
+     size_t i;
+ 
++    allocator->mapped_tables = NULL;
+     if (FAILED(hr = vkd3d_private_store_init(&allocator->private_store)))
+         return hr;
+ 
+@@ -7624,7 +7627,7 @@
+             d = d3d12_desc_decode_va(heap->cpu_va.ptr);
+             list->cbv_srv_uav_descriptors_types = d.types;
+             list->cbv_srv_uav_descriptors_view = d.view;
+-            list->mapped_resource_heap = heap->logical_slots ? heap : NULL;
++            list->mapped_resource_heap = heap->shadow_pages ? heap : NULL;
+             list->limited_resource_heap_va = heap->vk_descriptor_count < heap->desc.NumDescriptors ? heap->gpu_va : 0;
+             list->limited_resource_heap_count = heap->vk_descriptor_count;
+         }
+@@ -7698,7 +7701,7 @@
+     *physical = d3d12_desc_heap_offset_from_gpu_handle(handle);
+     if (!list->mapped_resource_heap || (handle.ptr & ~(uint64_t)UINT32_MAX) != list->limited_resource_heap_va)
+         return true;
+-    if (d3d12_map_table(list->mapped_resource_heap, *physical, count, physical))
++    if (d3d12_map_table(list->mapped_resource_heap, list->allocator, *physical, count, physical))
+         return true;
+     d3d12_device_mark_as_removed(list->device, count == UINT32_MAX ? E_NOTIMPL : E_OUTOFMEMORY,
+             "Cannot represent descriptor table at %u, span %u in the physical heap.", *physical, count);
