@@ -140,9 +140,10 @@ function mouseCallback(file) {
   return compile(method, () => { throw new Error('unexpected dependency'); }).Page;
 }
 // Callbacks refer to these names directly, as they do inside their pages.
+let focusedWindow = true;
 Object.assign(globals, { AxisAction: { NONE: 0, BEGIN: 1, UPDATE: 2, END: 3, CANCEL: 4 }, vp2px: x => x * 2, mapMouseButton: () => 272,
   InputDeviceMapper, testNapi: native, hilog, DOMAIN: 0,
-  WineWindowManager: { getInstance: () => ({ shouldStartMoving: () => false, getDesktopRootId: () => 1 }) },
+  WineWindowManager: { getInstance: () => ({ shouldStartMoving: () => false, getDesktopRootId: () => 1, isPointerWindowFocused: () => focusedWindow }) },
   InputDispatcher: load('InputDispatcher').InputDispatcher });
 const AxisPage = compile('export class Page {\n' + method('pages/InputOverlay.ets', 'handleDirectAxis') +
   '\n}', () => {}).Page;
@@ -203,6 +204,13 @@ for (const [file, target] of [['pages/WineWindow.ets', 20],
     assert.deepEqual(call.slice(0, 4), [target, 3, 400, 300], file + ': unchanged absolute coordinates');
     assert.deepEqual(call.slice(5), [scale, -2 * scale, true], file + ': one shared calibration');
   }
+  if (file !== 'pages/WinePopup.ets') {
+    focusedWindow = false;
+    calls.length = 0;
+    page.handle({ ...event, x: 200, y: 150, deviceId: 17 });
+    assert.equal(calls.length, 0, file + ': unfocused hover move is ignored');
+    focusedWindow = true;
+  }
 }
 const virtualMethods = ['shouldShowVirtualCursor', 'handleOverlayMouse', 'handleOverlayTouch',
   'handleTouchpad', 'handleToolbarButtonTouch', 'handleToolbarButtonMouse'];
@@ -237,24 +245,46 @@ assert.equal(virtual.shouldShowVirtualCursor(), false, 'toolbar hardware input a
 virtual.handleToolbarButtonTouch({ ...touch, source: 1, sourceTool: 3 }, () => {
   throw new Error('mouse touch copy must not toggle the toolbar');
 });
-const visibility = ['desktopOwns', 'canHideCursor', 'onPointerCursor', 'applyPointerVisibility',
-  'noteAbilityForeground', 'notePointerWindowFocus', 'setGamePointerPanelOpen', 'clearPointerLockFor',
-  'setEntryPointerHostForeground'].map(name => method('service/WineWindowManager.ets', name)).join('\n');
+const visibility = ['desktopOwns', 'canHideCursor', 'onPointerCursor', 'clearExplicitCursorHide',
+  'clearDrawnCursorRelease', 'applyPointerVisibility', 'noteAbilityForeground', 'notePointerWindowFocus',
+  'noteDesktopWindowFocus', 'setEntryPointerHostFocused', 'isPointerWindowFocused', 'notePointerHoverLeave',
+  'setGamePointerPanelOpen', 'clearPointerLockFor', 'setEntryPointerHostForeground']
+  .map(name => method('service/WineWindowManager.ets', name)).join('\n');
 const policyExports = {};
 const visibilityChanges = [];
+const forcedHostCursorChanges = [];
+const clearedGuestCursorOutputs = [];
+const scheduledTimers = [];
+let nextTimerId = 1;
 let failVisibilityChange = false;
 vm.runInNewContext(ts.transpileModule('export class Policy {\n' + visibility + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText,
   { exports: policyExports, DeviceCapabilityPolicy: { usesManagedWineWindows: () => false },
+    CURSOR_HIDE_SETTLE_MS: 40, CURSOR_DRAWN_RELEASE_MS: 80,
+    setTimeout(fn) { const id = nextTimerId++; scheduledTimers.push({ id, fn, cleared: false }); return id; },
+    clearTimeout(id) { const t = scheduledTimers.find(item => item.id === id); if (t) t.cleared = true; },
+    testNapi: {
+      setHostCursorForcedVisible(visible) { forcedHostCursorChanges.push(visible); },
+      clearGuestCursorPosition(output) { clearedGuestCursorOutputs.push(output); }
+    },
     pointer: { setPointerVisibleSync(visible) {
       if (failVisibilityChange) throw new Error('InputKit service unavailable');
       visibilityChanges.push(visible);
     } }, hilog: { info() {}, warn() {} }, DOMAIN: 0, TAG: 'test' });
+function flushPolicyTimers() {
+  for (const timer of scheduledTimers.splice(0)) {
+    if (!timer.cleared) timer.fn();
+  }
+}
 const policy = new policyExports.Policy();
 Object.assign(policy, { isDesktopMode: true, desktopAbilityRunning: true, desktopAbilityForeground: true,
-  desktopLauncherVisible: true, desktopRootId: 1, entryPointerHostForeground: true,
+  desktopWindowFocused: true, desktopLauncherVisible: true, desktopRootId: 1,
+  entryPointerHostForeground: true, entryPointerHostFocused: true,
   destroyed: new Set(), foregroundAbilities: new Set(), inactivePointerWindows: new Set(),
-  pointerLockToplevel: 0, cursorHiddenToplevel: 0, effectiveHidden: false, gamePointerPanelOpen: false });
+  pointerLockToplevel: 0, cursorHiddenToplevel: 0, cursorDrawnToplevel: 0,
+  cursorHideTimer: -1, cursorDrawnReleaseTimer: -1, effectiveHidden: false,
+  nativeHostCursorForcedVisible: null, gamePointerPanelOpen: false,
+  hostCursorMode: 'auto', hostCursorMenuOpen: false });
 assert.equal(policy.canHideCursor(10), true, 'foreground tablet desktop ignores launcher flag');
 assert.equal(policy.canHideCursor(1), false, 'desktop shell stays visible');
 assert.equal(policy.canHideCursor(0), false, 'unidentified surface stays visible');
@@ -264,33 +294,89 @@ policy.desktopAbilityRunning = false;
 assert.equal(policy.canHideCursor(10), false, 'launcher preview stays visible');
 policy.desktopLauncherVisible = false;
 assert.equal(policy.canHideCursor(10), true, 'embedded full desktop still supports hiding');
-policy.onPointerCursor(true, 10, false);
+policy.onPointerCursor(true, 10, false, false);
+flushPolicyTimers();
 policy.setEntryPointerHostForeground(false);
 policy.setEntryPointerHostForeground(true);
-policy.onPointerCursor(false, 10, false);
-assert.deepEqual(visibilityChanges.splice(0), [false, true, false, true],
-  'absolute pointer follows the game and the embedded host foreground');
+policy.setEntryPointerHostFocused(false);
+policy.setEntryPointerHostFocused(true);
+policy.onPointerCursor(false, 10, false, false);
+assert.deepEqual(visibilityChanges.splice(0), [false, true, false, true, false, true],
+  'absolute pointer follows the game and the embedded host foreground/focus');
+
+// Desktop visible behind another foreground window (WINDOW_INACTIVE): immediately
+// release host pointer visibility, unlock host cursor, and clear guest cursor.
+policy.desktopAbilityRunning = true;
+policy.desktopAbilityForeground = true;
+policy.desktopWindowFocused = true;
+policy.onPointerCursor(true, 10, false, true);
+assert.deepEqual(visibilityChanges.splice(0), [false], 'drawn game cursor hides host cursor while focused');
+forcedHostCursorChanges.length = 0;
+clearedGuestCursorOutputs.length = 0;
+policy.noteDesktopWindowFocus(false);
+assert.deepEqual(visibilityChanges.splice(0), [true], 'unfocused desktop immediately restores system cursor');
+assert.deepEqual(forcedHostCursorChanges.splice(0), [true], 'unfocused desktop unlocks host cursor lock and disables guest cursor');
+assert.deepEqual(clearedGuestCursorOutputs.splice(0), [1], 'unfocused desktop clears guest cursor position');
+assert.equal(policy.isPointerWindowFocused(10), false);
+policy.noteDesktopWindowFocus(true);
+assert.deepEqual(forcedHostCursorChanges.splice(0), [false], 'refocused desktop re-enables Wine cursor handling');
+assert.deepEqual(visibilityChanges.splice(0), [false], 'refocused desktop resumes drawn game cursor');
+
+// Brief drawn-cursor surface handoff does not thrash PtrVis; explicit hover leave restores immediately.
+policy.onPointerCursor(false, 10, false, true);
+assert.deepEqual(visibilityChanges.splice(0), [], 'brief drawn handoff waits settle window instead of thrashing PtrVis');
+policy.onPointerCursor(true, 11, false, true);
+flushPolicyTimers();
+assert.deepEqual(visibilityChanges.splice(0), [], 'handoff to next Wine surface avoids PtrVis flicker');
+policy.notePointerHoverLeave(1);
+assert.deepEqual(visibilityChanges.splice(0), [true], 'hover leave restores system cursor immediately');
 
 policy.isDesktopMode = false;
+policy.desktopAbilityRunning = false;
+policy.desktopAbilityForeground = false;
 policy.noteAbilityForeground(20, true);
-policy.onPointerCursor(true, 20, true);
-policy.onPointerCursor(true, 20, false);
-policy.onPointerCursor(false, 0, true);
+policy.onPointerCursor(true, 20, true, false);
+policy.onPointerCursor(true, 20, false, false);
+flushPolicyTimers();
+policy.onPointerCursor(false, 0, true, false);
 policy.setGamePointerPanelOpen(true);
 policy.setGamePointerPanelOpen(false);
+forcedHostCursorChanges.length = 0;
 policy.notePointerWindowFocus(20, false);
+assert.deepEqual(forcedHostCursorChanges.splice(0), [true], 'unfocused managed Wine window forces host cursor unlock');
 policy.notePointerWindowFocus(20, true);
+assert.deepEqual(forcedHostCursorChanges.splice(0), [false], 'refocused managed Wine window restores cursor lock');
 policy.clearPointerLockFor(20);
 assert.deepEqual(visibilityChanges.splice(0), [false, true, false, true, false, true],
   'relative unlock preserves explicit hiding, and panel, focus and close restore visibility');
 
 failVisibilityChange = true;
-policy.onPointerCursor(true, 20, false);
+policy.onPointerCursor(true, 20, false, false);
+flushPolicyTimers();
 assert.equal(policy.effectiveHidden, false, 'failed InputKit calls are not cached');
 failVisibilityChange = false;
 policy.noteAbilityForeground(20, true);
 policy.noteAbilityForeground(20, false);
 assert.deepEqual(visibilityChanges.splice(0), [false, true], 'foreground changes retry and restore visibility');
+
+// Default 'show' mode keeps system cursor visible and suppresses Wine software cursor overlay.
+policy.isDesktopMode = true;
+policy.desktopAbilityRunning = true;
+policy.desktopAbilityForeground = true;
+policy.desktopWindowFocused = true;
+policy.cursorHiddenToplevel = 0;
+policy.pointerLockToplevel = 0;
+policy.cursorDrawnToplevel = 0;
+policy.hostCursorMode = 'auto';
+policy.applyPointerVisibility();
+forcedHostCursorChanges.length = 0;
+visibilityChanges.length = 0;
+policy.hostCursorMode = 'show';
+policy.onPointerCursor(true, 10, false, true);
+assert.deepEqual(forcedHostCursorChanges.splice(0), [true], 'show mode forces native host cursor visible');
+assert.deepEqual(visibilityChanges.splice(0), [], 'show mode never hides system cursor');
+assert.equal(policy.effectiveHidden, false, 'show mode keeps system cursor visible');
+policy.hostCursorMode = 'auto';
 console.log('mouse_input: hardware, touch, calibration, all entrances, cursor ownership and visibility PASS');
 
 
@@ -383,17 +469,17 @@ for (const floating of [false, true]) {
     toolbar.resolveToolbarVertical = () => vertical;
     for (const showDesktopFullscreen of [false, true]) {
       toolbar.showDesktopFullscreen = showDesktopFullscreen;
-      const actions = ['toolbar', floating ? 'home' : 'launcher', 'editor', 'controls', 'mouse', 'keyboard', 'clipboard'];
+      const actions = ['toolbar', floating ? 'home' : 'launcher', 'editor', 'controls', 'mouse', 'cursor', 'keyboard', 'clipboard'];
       for (let slot = 0; slot < actions.length; slot++) {
         const x = 100 + (vertical ? 22 : 22 + slot * 44);
         const y = 200 + (vertical ? (slot === 0 ? 20 : 40 + (slot - 1) * 44 + 22) : 26);
         assert.equal(toolbar.toolbarActionAt(x, y), actions[slot],
           `toolbar slot ${slot} vertical=${vertical} floating=${floating}`);
       }
-      const x = 100 + (vertical ? 22 : 330);
-      const y = 200 + (vertical ? 326 : 26);
+      const x = 100 + (vertical ? 22 : 374);
+      const y = 200 + (vertical ? 370 : 26);
       assert.equal(toolbar.toolbarActionAt(x, y), showDesktopFullscreen ? 'fullscreen' : null);
-      assert.equal(vertical ? toolbar.toolbarHeight() : toolbar.toolbarWidth(), showDesktopFullscreen ? 352 : 308);
+      assert.equal(vertical ? toolbar.toolbarHeight() : toolbar.toolbarWidth(), showDesktopFullscreen ? 396 : 352);
     }
   }
 }

@@ -131,6 +131,14 @@ export class InputStateTracker {
     return released;
   }
 
+  hasHeldButtons(): boolean {
+    return this.buttonRefs.size > 0;
+  }
+
+  hasHeldInput(): boolean {
+    return this.keyRefs.size > 0 || this.buttonRefs.size > 0 || this.pointers.size > 0;
+  }
+
   snapshot(): InputStateSnapshot {
     return {
       activePointers: this.pointers.size,

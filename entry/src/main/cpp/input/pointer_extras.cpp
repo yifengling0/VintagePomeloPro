@@ -10,6 +10,7 @@
 // surface→toplevel 反查与 root 判定经 BindWaylandRefs 注入引用 (见头注释)。
 #include "compositor/toplevel/toplevel_manager.h"
 #include "compositor/input/input_resolver.h"
+#include "proc/wine_process.h"
 
 #include <algorithm>
 #include <chrono>
@@ -95,7 +96,7 @@ void PointerExtras::constraints_bind(wl_client* client, void* data,
     wl_resource_set_implementation(res, &kConstraintsImpl, data, nullptr);
 }
 
-void PointerExtras::constr_lock_pointer(wl_client*, wl_resource*, uint32_t id,
+void PointerExtras::constr_lock_pointer(wl_client* client, wl_resource*, uint32_t id,
                                         wl_resource* surface, wl_resource* pointer,
                                         wl_resource* region, uint32_t lifetime) {
     auto* self = GetInstance();
@@ -103,6 +104,19 @@ void PointerExtras::constr_lock_pointer(wl_client*, wl_resource*, uint32_t id,
                                           &zwp_locked_pointer_v1_interface, 1, id);
     wl_resource_set_implementation(res, &kLockedImpl, nullptr,
         [](wl_resource* r) { OnConstraintResourceDestroyed(r); });
+    // Never activate pointer lock on the Wine desktop shell (explorer.exe):
+    // a locked desktop/taskbar surface drops absolute motion and desyncs clicks.
+    pid_t pid = 0;
+    wl_client_get_credentials(client, &pid, nullptr, nullptr);
+    WineProcessEntry process{};
+    const bool isDesktopShell = (QueryProcessSnapshot(pid, &process) && process.desktopShell) ||
+        (self->tmgr_ && self->desktopRootToplevelId_ && *self->desktopRootToplevelId_ != 0 &&
+         self->tmgr_->FindToplevelBySurface(surface) == *self->desktopRootToplevelId_);
+    if (isDesktopShell) {
+        OH_LOG_INFO(LOG_APP, "[PtrExt] LOCK declined on desktopShell surf=%{public}p pid=%{public}d",
+                    static_cast<void*>(surface), static_cast<int>(pid));
+        return;
+    }
     {
         std::lock_guard<std::mutex> lk(self->mutex_);
         // 同 surface 旧约束直接替换 (协议本应报错, 宽容处理: Wine 重建前会先销毁)
@@ -377,6 +391,7 @@ void PointerExtras::SetHostCursorForcedVisible(bool visible) {
     std::lock_guard<std::mutex> lk(mutex_);
     if (hostCursorForcedVisible_ == visible) return;
     hostCursorForcedVisible_ = visible;
+    if (visible) physicalPointerToplevelId_ = 0;
     ++cursorLockGeneration_;
     StartCursorLockWorkerLocked();
 }

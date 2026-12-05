@@ -60,7 +60,7 @@ console.log('Edge tablet/PC switch, legacy fallback, non-latching policy and obs
 
 async function fullscreenTests(){
   let mode='fullscreen',requestCount=0,finish;
-  const attached = [], detached = [], exited = [], titleButtons = [], titleHover = [];
+  const attached = [], detached = [], exited = [], floatingConfigured = [], titleButtons = [], titleHover = [];
   const settings = {desktopWindowMode:mode, desktopInputProfileId:'pc-layout',
     virtualInputEnabled:true, showVirtualControls:true, controlOpacity:72};
   const wm={isDesktopMode:true, refreshManagedDisplay(){}, getDesktopRootId:()=>7,
@@ -71,6 +71,9 @@ async function fullscreenTests(){
     exitImmersiveFullscreen:async (target, recoverWindowed)=>{
       assert.equal(values.get('vdRestoring'),true);
       exited.push([target, recoverWindowed]);
+    },
+    applyProportionalFloatingBounds:async (target)=>{
+      floatingConfigured.push(target);
     }};
   const DWA=load('entryability/DesktopAbility.ets',{
     '../service/AppReviewService':{AppReviewService:{foreground(){},background(){}}},
@@ -142,6 +145,7 @@ async function fullscreenTests(){
   events.windowStatusChange(status.FULL_SCREEN);
   await ability.toggleDesktopFullscreen();
   assert.deepEqual(exited,[[win,true]],'fullscreen restore targets the parent, not the input overlay');
+  assert.equal(floatingConfigured.length,1,'first exit from fullscreen configures locked proportional floating bounds');
   assert.equal(values.get('vdRestoring'),false);
   events.windowStatusChange(status.FLOATING);
   const entering = ability.toggleDesktopFullscreen();
@@ -282,8 +286,22 @@ async function carrierTests(){
   console.log('PC initial size, constrained windows, rejected hints and newer geometry PASS');
   console.log('Managed border resize state, Wine acknowledgment, feedback isolation and bounded teardown PASS');
 
-
-
+  wm.getWineLaunchDisplay = () => ({ id: 0, width: 3120, height: 2080, densityPixels: 1.9 });
+  const floatingCalls = [];
+  await wm.applyProportionalFloatingBounds({
+    getWindowDecorHeight: () => 37,
+    resize: async (w, h) => floatingCalls.push(['resize', w, h]),
+    moveWindowTo: async (x, y) => floatingCalls.push(['move', x, y]),
+    setContentAspectRatio: async (r, p, u) => floatingCalls.push(['aspect', r, p, u]),
+    setResizeByDragEnabled: async (en) => floatingCalls.push(['dragResize', en])
+  });
+  assert.deepEqual(floatingCalls, [
+    ['resize', 2496, 1734],
+    ['move', 312, 105],
+    ['aspect', 1.5, false, false],
+    ['dragResize', false]
+  ], 'PC floating virtual desktop locks to crisp 80% exact display aspect ratio without drag resize');
+  console.log('PC floating virtual desktop proportional bounds, aspect lock and drag-resize lock PASS');
 }
 
 fullscreenTests().then(sceneIdentityTests).then(carrierTests).catch(error=>{console.error(error);process.exitCode=1;});

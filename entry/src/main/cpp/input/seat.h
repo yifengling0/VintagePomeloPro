@@ -37,7 +37,9 @@ public:
 
     // Cursor requests belong to the surface that received wl_pointer.enter.
     using CursorVisibilityCallback = void (*)(bool hidden, uint32_t toplevelId);
+    using CursorActivityCallback = void (*)();
     void SetCursorVisibilityCallback(CursorVisibilityCallback callback);
+    void SetCursorActivityCallback(CursorActivityCallback callback);
     void SetCursorFocus(uint32_t toplevel, wl_resource* surface, uint32_t serial);
     void ClearCursorFocus(wl_resource* surface = nullptr);
     wl_resource* CursorFocusSurface() const { return cursorFocusSurface_; }
@@ -87,6 +89,7 @@ private:
     uint32_t cursorPositionOwner_ = 0, cursorOutput_ = 0, cursorPresentedOwner_ = 0;
     bool cursorOverlayEnabled_ = true;
     std::atomic<CursorVisibilityCallback> cursorPresentationCallback_{nullptr};
+    std::atomic<CursorActivityCallback> cursorActivityCallback_{nullptr};
 
     // pointer 资源池 (vector, mutex 保护)
     std::mutex ptrResMutex_;

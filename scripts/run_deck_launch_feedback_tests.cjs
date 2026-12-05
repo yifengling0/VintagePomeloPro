@@ -96,8 +96,16 @@ async function main() {
   assert.equal(shows.filter(value => value === 'show').length, 1, 'one native show for overlapping reasons');
   const classic = feedback.begin({ title: 'Local', cover: 'file:///cover.png', message: '准备中', classic: true });
   assert.equal(feedback.snapshot().classic, true, 'classic launch requests keep their panel style');
+  let acted = '';
+  feedback.setActions(classic, '前往桌面查看', () => { acted = 'desktop'; }, '后台继续', () => { acted = 'bg'; });
+  assert.equal(feedback.snapshot().primaryActionLabel, '前往桌面查看');
+  assert.equal(feedback.snapshot().secondaryActionLabel, '后台继续');
+  feedback.snapshot().onPrimaryAction();
+  assert.equal(acted, 'desktop');
+  feedback.setActions(classic - 1, 'stale', () => {}, 'stale', () => {});
+  assert.equal(feedback.snapshot().primaryActionLabel, '前往桌面查看', 'stale ticket cannot overwrite launch actions');
   feedback.finish(classic);
   assert.equal(feedback.snapshot(), null);
-  console.log('Deck launch feedback: stale completions, cross-window subscription, engine/launch overlap and queued window updates PASS');
+  console.log('Deck launch feedback: stale completions, cross-window subscription, action buttons, engine/launch overlap and queued window updates PASS');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -24,6 +24,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <cstring>
 #include <unordered_set>
@@ -35,6 +37,34 @@
 #define LOG_TAG "DirectVkDesktop"
 
 namespace winehua::direct {
+
+static std::mutex gActivityMutex;
+static std::condition_variable gActivityCv;
+static std::atomic<uint64_t> gActivityEpoch{0};
+static std::atomic<uint32_t> gActivityWaiters{0};
+
+void NotifyDesktopCompositorActivity() {
+    gActivityEpoch.fetch_add(1, std::memory_order_release);
+    if (gActivityWaiters.load(std::memory_order_acquire) > 0) {
+        std::lock_guard<std::mutex> lock(gActivityMutex);
+        gActivityCv.notify_all();
+    }
+}
+
+static uint64_t CaptureDesktopCompositorActivity() {
+    return gActivityEpoch.load(std::memory_order_acquire);
+}
+
+static void WaitForDesktopCompositorActivity(uint64_t sinceEpoch, std::chrono::milliseconds timeout) {
+    if (gActivityEpoch.load(std::memory_order_acquire) != sinceEpoch) return;
+    gActivityWaiters.fetch_add(1, std::memory_order_acq_rel);
+    std::unique_lock<std::mutex> lock(gActivityMutex);
+    gActivityCv.wait_for(lock, timeout, [&] {
+        return gActivityEpoch.load(std::memory_order_acquire) != sinceEpoch;
+    });
+    lock.unlock();
+    gActivityWaiters.fetch_sub(1, std::memory_order_acq_rel);
+}
 
 static CursorOverlay AppendCursorLayer(GpuDesktopScene& scene) {
     const auto cursor = Seat::GetInstance()->GetCursorOverlay(scene.rootId);
@@ -235,6 +265,7 @@ public:
             return false;
         }
         desktopVulkanActive.store(true, std::memory_order_relaxed);
+        Seat::GetInstance()->SetCursorActivityCallback(&NotifyDesktopCompositorActivity);
         OH_LOG_INFO(LOG_APP, "Vulkan desktop enabled surface=%{public}llu extent=%{public}ux%{public}u slots=2 preTransform=identity directGameCpuReadBytes=0 directGameCpuUploadBytes=0",
                     (unsigned long long)surfaceId, g.OutputExtent().width, g.OutputExtent().height);
         return true;
@@ -308,6 +339,7 @@ public:
         for (const auto& [id, layer] : layers_) if (layer.current.image)
             direct.push_back({static_cast<uint32_t>(layer.source.token.clientPid), layer.source.token.toplevelId, layer.source.token.wlSurfaceId,
                               layer.current.image->width, layer.current.image->height, layer.source.token.generation});
+        const uint64_t activityBefore = CaptureDesktopCompositorActivity();
         GpuDesktopScene next;
         std::vector<GpuDesktopLayer> glSources;
         for (const auto& [key, layer] : glLayers_) {
@@ -331,7 +363,7 @@ public:
         for (const auto& [key, layer] : glLayers_) pending |= layer->current.image && !layer->current.owned;
         if (!pending && SameGpuDesktopScene(next, scene_) && renderedExtent_.width == g.OutputExtent().width &&
             renderedExtent_.height == g.OutputExtent().height) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            WaitForDesktopCompositorActivity(activityBefore, std::chrono::milliseconds(8));
             timings_.Mark(DesktopPhaseTimings::Idle);
             return true;
         }
@@ -560,6 +592,7 @@ public:
         gamescopeWidth_ = width;
         gamescopeHeight_ = height;
         desktopVulkanActive.store(true, std::memory_order_relaxed);
+        Seat::GetInstance()->SetCursorActivityCallback(&NotifyDesktopCompositorActivity);
         OH_LOG_INFO(LOG_APP, "[GAMESCOPE] native GPU compositor active ncp=0 cpuGameCopies=0");
         return true;
     }
@@ -631,6 +664,7 @@ private:
             auto source=MakeNativeWindowLayer(key,layer->geometry,layer->width,layer->height);
             SetNativeProducerSampling(source,layer->vulkan); gl.push_back(source);
         }
+        const uint64_t activityBefore = CaptureDesktopCompositorActivity();
         GpuDesktopScene next;
         if (!compositor_.SnapshotGpuDesktopScene(direct,snapshots_,next,gl)) {
             next.width=width; next.height=height;
@@ -645,7 +679,7 @@ private:
         if (!fresh && !repaint && !gamescopeResetHistory_ && !policyChanged && SameGpuDesktopScene(next,scene_) && width==gamescopeWidth_ && height==gamescopeHeight_ &&
                 (!gamescopeNextTickNs_ || nowNs<gamescopeNextTickNs_)) {
             if (gamescopeNextTickNs_) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); return true; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(8)); return true;
+            WaitForDesktopCompositorActivity(activityBefore, std::chrono::milliseconds(8)); return true;
         }
         scene_=std::move(next);
         FitRect fit; ComputeFitRect(width,height,scene_.width,scene_.height,fit);
@@ -1156,8 +1190,11 @@ private:
     bool InitializeSampler() {
         auto& g = *core_;
         VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        sampler.magFilter = sampler.minFilter = winehua::game::Enabled() && !winehua::game::Nearest()
-            ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        // Match EglRenderer: use bilinear filtering by default so windowed and
+        // maximized desktop downscaling preserves thin font strokes; honor
+        // nearest-neighbor only when explicitly requested by Game Mode.
+        sampler.magFilter = sampler.minFilter = winehua::game::Nearest()
+            ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
         sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         if (!Check(vkCreateSampler(g.Device(), &sampler, nullptr, &sampler_), "scene_sampler")) return false;

@@ -42,6 +42,7 @@ import {
   SessionState,
   ViewMode,
   cloneAppSettings,
+  normalizeHostCursorMode,
   normalizeLaunchPath,
   resolveRunningAppIds
 } from '../model/AppModels';
@@ -58,9 +59,10 @@ import { WineWindowManager } from '../service/WineWindowManager';
 import { SteamService, SteamUiState } from '../steam/SteamService';
 import { SteamLibraryService } from '../steam/SteamLibrary';
 import { SteamMatch } from '../steam/SteamMatch';
-import { SteamLocalService } from '../steam/SteamLocalService';
+import { SteamLocalService, SteamImportListener, SteamImportProgress } from '../steam/SteamLocalService';
 import { STEAM_CLIENT_ID } from '../steam/SteamLocalRules';
 import { SteamClientPanel } from '../components/SteamClientPanel';
+import { FirstLaunchGuideOverlay } from '../components/FirstLaunchGuideOverlay';
 import { InputRouter } from '../service/InputRouter';
 import { EVDEV_KEY_ENTER } from '../common/KeyMap';
 import { GamepadManager, GamepadNavigationListener } from '../service/GamepadManager';
@@ -162,7 +164,12 @@ const FLOATING_W_PHONE: number = 248;
 @Component
 struct Index {
   @StorageLink('overlayEditorRequest') @Watch('onOverlayEditorRequest') private overlayEditorRequest: string = '';
+  @StorageLink('vpp.onboarding.openRequest') @Watch('onOnboardingOpenRequest') private onboardingOpenRequest: number = 0;
   @StorageLink('libraryTitleButtonInsetVp') private titleButtonInsetVp: number = 0;
+  @State private steamInstalled: boolean = false;
+  @State private wineInitialized: boolean = false;
+  @State private showOnboardingGuide: boolean = false;
+  private steamImportListener: SteamImportListener | null = null;
   @State private apps: AppDescriptor[] = [];
   @State private visibleApps: AppDescriptor[] = [];
   // Steam 顶栏入口: 登录态头像 + 弹窗 (2026-09-28)
@@ -698,9 +705,14 @@ struct Index {
     this.engineCallback = (state: EngineState, message: string): void => {
       this.engineState = state;
       this.engineMessage = message;
+      if (state === EngineState.READY) this.wineInitialized = true;
       this.refreshRunningState();
     };
     WineEngineService.getInstance().subscribe(this.engineCallback);
+    this.steamImportListener = (_progress: SteamImportProgress): void => {
+      this.steamInstalled = SteamLocalService.getInstance().isInstalled();
+    };
+    SteamLocalService.getInstance().subscribe(this.steamImportListener);
     this.refreshTimer = setInterval(() => {
       this.refreshRunningState();
       this.maybeShowReviewPrompt();
@@ -719,6 +731,7 @@ struct Index {
     this.stopSteamPopTimer();
     if (this.breakpointCallback) BreakpointSystem.unsubscribe(this.breakpointCallback);
     if (this.engineCallback) WineEngineService.getInstance().unsubscribe(this.engineCallback);
+    if (this.steamImportListener) SteamLocalService.getInstance().unsubscribe(this.steamImportListener);
     if (this.settingsCallback) ThemeSettingsService.getInstance().unsubscribe(this.settingsCallback);
     if (this.refreshTimer >= 0) clearInterval(this.refreshTimer);
     if (this.steamScanTimer >= 0) clearInterval(this.steamScanTimer);
@@ -730,6 +743,11 @@ struct Index {
     if (!(this.showDesktopLayer() && !this.launcherVisible)) HostWindowTasks.getInstance().markLauncherForeground();
     this.consolePageVisible = true;
     this.settings = AppSettingsStore.getInstance().getGlobalSettings();
+    this.refreshOnboardingStatuses();
+    if (this.onboardingOpenRequest > 0) {
+      this.onboardingOpenRequest = 0;
+      this.openOnboardingGuide();
+    }
     this.consoleBackgroundCache.clear();
     this.syncConsoleNavigation();
     this.preferGamesForConsole();
@@ -871,6 +889,7 @@ struct Index {
     this.bentoSort = AppSettingsStore.getInstance().getBentoSort();
     this.bentoOrder = AppSettingsStore.getInstance().getBentoOrder();
     WineWindowManager.getInstance().setOutputScalePercent(this.settings.outputScale);
+    WineWindowManager.getInstance().setHostCursorMode(normalizeHostCursorMode(this.settings.hostCursorMode), false);
     this.settingsCallback = (settings: GlobalSettings): void => {
       const shellChanged = this.settings.uiSkin !== settings.uiSkin;
       if (this.settings.consoleCardLayout !== settings.consoleCardLayout) this.bentoPages = [];
@@ -883,6 +902,7 @@ struct Index {
       }
       this.syncConsoleNavigation();
       WineWindowManager.getInstance().setOutputScalePercent(settings.outputScale);
+      WineWindowManager.getInstance().setHostCursorMode(normalizeHostCursorMode(settings.hostCursorMode), false);
       GamepadManager.getInstance().setDeadzone(settings.gamepadDeadzone);
       GamepadManager.getInstance().setOutputMode(settings.controllerOutputMode ?? 'dinput');
     };
@@ -899,6 +919,11 @@ struct Index {
     await this.rescan();
     this.preferGamesForConsole();
     this.catalogInitialized = true;
+    this.refreshOnboardingStatuses();
+    if (!AppSettingsStore.getInstance().hasCompletedOnboarding() &&
+      this.settings.uiSkin === UiSkin.CLASSIC && !this.gameBrowsing) {
+      this.showOnboardingGuide = true;
+    }
     UserConfigurationRepository.getInstance().beforeSnapshot(async (): Promise<void> => { await PortableGameConfigurationService.getInstance().flush(); });
     UserConfigurationRepository.getInstance().onRestored(async (): Promise<void> => {
       AppSettingsStore.getInstance().reloadConfiguration();
@@ -926,9 +951,51 @@ struct Index {
         void AppSettingsStore.getInstance().setBentoState(this.bentoSort, retained);
       }
       this.refreshRunningState();
+      this.refreshOnboardingStatuses();
     } finally {
       this.scanning = false;
     }
+  }
+
+  private refreshOnboardingStatuses(): void {
+    this.steamInstalled = SteamLocalService.getInstance().isInstalled();
+    const engine = WineEngineService.getInstance();
+    this.wineInitialized = engine.isReady() || !engine.isColdInitializationRequired();
+  }
+
+  private onOnboardingOpenRequest(): void {
+    if (this.onboardingOpenRequest <= 0) return;
+    if (!this.consolePageVisible) return;
+    this.onboardingOpenRequest = 0;
+    this.openOnboardingGuide();
+  }
+
+  private openOnboardingGuide(): void {
+    this.refreshOnboardingStatuses();
+    if (this.settings.uiSkin !== UiSkin.CLASSIC) {
+      void this.setLauncherSkin(UiSkin.CLASSIC);
+    }
+    this.showOnboardingGuide = true;
+  }
+
+  private dismissOnboardingGuide(): void {
+    this.showOnboardingGuide = false;
+    void AppSettingsStore.getInstance().setOnboardingCompleted(true);
+  }
+
+  private hasDesktopCard(): boolean {
+    return this.apps.some((app: AppDescriptor): boolean => app.id === 'builtin-desktop') ||
+      WineWindowManager.getInstance().isDesktopMode;
+  }
+
+  private launchOnboardingDesktop(): void {
+    this.dismissOnboardingGuide();
+    const desktopApp = this.apps.find((app: AppDescriptor): boolean => app.id === 'builtin-desktop');
+    if (desktopApp) {
+      void this.launch(desktopApp);
+      return;
+    }
+    void WineEngineService.getInstance().ensureEngineReady();
   }
 
   private async refreshFromPull(): Promise<void> {
@@ -989,7 +1056,8 @@ struct Index {
     void AppReviewService.maybePrompt(this.context, (): boolean =>
       this.consolePageVisible && this.catalogInitialized && this.libraryChromeVisible() &&
       !this.transitioning && !this.scanning && !this.isEngineBusy() &&
-      !this.consoleDetailVisible && !this.steamPop && !HostWindowTasks.getInstance().hasForegroundTask(),
+      !this.consoleDetailVisible && !this.steamPop && !this.showOnboardingGuide &&
+      !HostWindowTasks.getInstance().hasForegroundTask(),
       async (): Promise<void> => {
         const prompt = this.getUIContext().getPromptAction();
         const result = await prompt.showDialog({
@@ -1293,7 +1361,10 @@ struct Index {
   private async openSteamClient(): Promise<void> {
     try {
       const service = SteamClientService.getInstance();
-      if (!service.installed()) { this.openSidebarPage('pages/SteamComponents'); return; }
+      if (!service.installed()) {
+        this.openSidebarPage('pages/SystemSettings', { section: 'steam' });
+        return;
+      }
       await service.open();
     } catch (error) { promptAction.showToast({ message: (error as Error).message, duration: 5000 }); }
   }
@@ -1492,6 +1563,13 @@ struct Index {
         },
         {
           content: {
+            label: '新手指引',
+            icon: $r('sys.symbol.hand_tap'),
+            action: (): void => { this.openOnboardingGuide(); }
+          }
+        },
+        {
+          content: {
             label: '帮助中心',
             icon: $r('sys.symbol.info_circle'),
             action: (): void => { this.openSidebarPage('pages/HelpCenter'); }
@@ -1580,7 +1658,7 @@ struct Index {
           .backgroundColor(skinColor('search_background')).fontColor(skinColor('text_primary')).borderRadius(16)
           .id('library-rescan')
           .onClick(() => this.rescan())
-          .margin({ top: 10, bottom: 18 })
+          .margin({ top: 10, bottom: 12 })
       }
 
       Scroll() {
@@ -1601,15 +1679,24 @@ struct Index {
               Text('系统设置').fontSize(14).fontColor(skinColor('text_primary'))
             }
           }
-          .width('100%').height(48).padding({ left: 15 }).borderRadius(12)
+          .width('100%').height(44).padding({ left: 15 }).borderRadius(12)
           .id('library-open-system-settings')
           .onClick((): void => this.openSidebarPage('pages/SystemSettings'))
+          Row({ space: 12 }) {
+            SymbolGlyph($r('sys.symbol.hand_tap')).fontSize(19).fontColor([skinColor('text_secondary')])
+            if (!this.sidebarCollapsed) {
+              Text('新手指引').fontSize(14).fontColor(skinColor('text_primary'))
+            }
+          }
+          .width('100%').height(44).padding({ left: 15 }).borderRadius(12)
+          .id('classic-open-onboarding')
+          .onClick((): void => this.openOnboardingGuide())
           Row({ space: 12 }) {
             SymbolGlyph($r('sys.symbol.info_circle')).fontSize(19).fontColor([skinColor('text_secondary')])
             if (!this.sidebarCollapsed) {
               Text('帮助').fontSize(14).fontColor(skinColor('text_primary'))
             }
-          }.width('100%').height(48).padding({ left: 15 })
+          }.width('100%').height(44).padding({ left: 15 })
             .id('library-open-help')
             .onClick((): void => { this.openSidebarPage('pages/HelpCenter'); })
         }
@@ -1763,9 +1850,17 @@ struct Index {
         .fontColor(skinColor('text_secondary')).textAlign(TextAlign.Center)
         .constraintSize({ maxWidth: this.isNarrowPhone() ? 240 : 420 })
       if (this.emptyActionLabel(filter)) {
-        Button(this.emptyActionLabel(filter)).height(48).borderRadius(24)
-          .id('library-empty-action-' + filter)
-          .onClick((): void => this.handleEmptyAction(filter))
+        Row({ space: 10 }) {
+          Button(this.emptyActionLabel(filter)).height(48).borderRadius(24)
+            .id('library-empty-action-' + filter)
+            .onClick((): void => this.handleEmptyAction(filter))
+          if (filter === 'windows' && !this.searchQuery.trim() && !this.steamInstalled) {
+            Button('导入 Windows Steam').height(48).borderRadius(24)
+              .backgroundColor(skinColor('selected_background')).fontColor(skinColor('accent'))
+              .id('library-empty-import-steam')
+              .onClick((): void => this.openSidebarPage('pages/SystemSettings', { section: 'steam' }))
+          }
+        }
       }
     }
     .layoutWeight(1)
@@ -2123,6 +2218,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.showOnboardingGuide) {
+      this.dismissOnboardingGuide();
+      return true;
+    }
     if (this.gameBrowsing) {
       return this.gameBackHandler?.() ?? false;
     }
@@ -3424,6 +3523,25 @@ struct Index {
       }
       if (this.settings.uiSkin === UiSkin.CONSOLE && this.libraryChromeVisible()) {
         this.ConsoleDetailOverlay()
+      }
+      if (this.showOnboardingGuide && this.libraryChromeVisible() && !this.gameBrowsing &&
+        this.settings.uiSkin === UiSkin.CLASSIC) {
+        FirstLaunchGuideOverlay({
+          steamInstalled: this.steamInstalled,
+          wineInitialized: this.wineInitialized,
+          desktopAvailable: this.hasDesktopCard(),
+          compact: this.isPhone(),
+          onImportSteam: (): void => {
+            this.dismissOnboardingGuide();
+            this.openSidebarPage('pages/SystemSettings', { section: 'steam' });
+          },
+          onLaunchDesktop: (): void => this.launchOnboardingDesktop(),
+          onSwitchDeck: (): void => {
+            this.dismissOnboardingGuide();
+            void this.setLauncherSkin(UiSkin.DECK);
+          },
+          onDismiss: (): void => this.dismissOnboardingGuide()
+        })
       }
       WineEngineBlockingOverlay({ launcher: true })
     }

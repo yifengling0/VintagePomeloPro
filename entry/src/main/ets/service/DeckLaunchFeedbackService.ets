@@ -7,6 +7,10 @@ export interface DeckLaunchFeedback extends DeckLaunchArtwork {
   hint?: string;
   /** Classic launcher renders an in-theme preparing panel instead of the deck surface. */
   classic?: boolean;
+  primaryActionLabel?: string;
+  onPrimaryAction?: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryAction?: () => void;
 }
 
 export type DeckLaunchFeedbackListener = (feedback: DeckLaunchFeedback | null) => void;
@@ -28,7 +32,11 @@ export class DeckLaunchFeedbackService {
     if (!this.value) return null;
     return { title: this.value.title, cover: this.value.cover, message: this.value.message,
       hint: this.value.hint, builtin: this.value.builtin, classic: this.value.classic,
-      origin: copyDeckCoverBounds(this.value.origin) };
+      origin: copyDeckCoverBounds(this.value.origin),
+      primaryActionLabel: this.value.primaryActionLabel,
+      onPrimaryAction: this.value.onPrimaryAction,
+      secondaryActionLabel: this.value.secondaryActionLabel,
+      onSecondaryAction: this.value.onSecondaryAction };
   }
 
   subscribe(listener: DeckLaunchFeedbackListener): void { this.listeners.add(listener); listener(this.snapshot()); }
@@ -39,7 +47,11 @@ export class DeckLaunchFeedbackService {
     const ticket = ++this.ticket;
     this.value = { title: feedback.title, cover: feedback.cover, message: feedback.message,
       hint: feedback.hint, builtin: feedback.builtin, classic: feedback.classic,
-      origin: copyDeckCoverBounds(feedback.origin) };
+      origin: copyDeckCoverBounds(feedback.origin),
+      primaryActionLabel: feedback.primaryActionLabel,
+      onPrimaryAction: feedback.onPrimaryAction,
+      secondaryActionLabel: feedback.secondaryActionLabel,
+      onSecondaryAction: feedback.onSecondaryAction };
     this.publish();
     void InputOverlayWindowCoordinator.getInstance().setLaunchBusy(true).catch((): void => {});
     return ticket;
@@ -51,6 +63,20 @@ export class DeckLaunchFeedbackService {
     if (message === this.value.message && nextHint === this.value.hint) return;
     this.value.message = message;
     this.value.hint = nextHint;
+    this.publish();
+  }
+
+  setActions(ticket: number, primaryActionLabel?: string, onPrimaryAction?: () => void,
+    secondaryActionLabel?: string, onSecondaryAction?: () => void): void {
+    if (ticket !== this.ticket || !this.value) return;
+    if (this.value.primaryActionLabel === primaryActionLabel &&
+      this.value.onPrimaryAction === onPrimaryAction &&
+      this.value.secondaryActionLabel === secondaryActionLabel &&
+      this.value.onSecondaryAction === onSecondaryAction) return;
+    this.value.primaryActionLabel = primaryActionLabel;
+    this.value.onPrimaryAction = onPrimaryAction;
+    this.value.secondaryActionLabel = secondaryActionLabel;
+    this.value.onSecondaryAction = onSecondaryAction;
     this.publish();
   }
 

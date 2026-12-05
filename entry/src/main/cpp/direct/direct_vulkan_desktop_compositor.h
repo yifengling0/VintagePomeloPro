@@ -8,6 +8,7 @@ namespace winehua::direct {
 class VulkanDesktopRenderer;
 void SetDirectDesktopVulkanEnabled(bool enabled);
 bool DirectDesktopVulkanEnabled();
+void NotifyDesktopCompositorActivity();
 struct DirectDesktopPerformance {
     bool active = false;
     uint64_t presents = 0, gamePresents = 0;

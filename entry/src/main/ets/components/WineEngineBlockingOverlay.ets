@@ -18,10 +18,12 @@ export struct WineEngineBlockingOverlay {
   @State private message: string = WineEngineService.getInstance().getMessage();
   @State private phaseText: string = WineEngineService.getInstance().getPhaseText();
   @State private elapsedSec: number = 0;
+  @State private launchElapsedSec: number = 0;
   @State private launch: DeckLaunchFeedback | null = DeckLaunchFeedbackService.getInstance().snapshot();
   @State private progressSweep: number = 0;
   @State private maxStage: number = 0;
   @StorageLink('hmosdeck.motion') private motion: boolean = true;
+  private launchStartedAt: number = 0;
   private launchListener: DeckLaunchFeedbackListener | null = null;
   private listener: EngineStateListener | null = null;
   private phaseTicker: number = -1;
@@ -29,9 +31,18 @@ export struct WineEngineBlockingOverlay {
   private sweepRunning: boolean = false;
 
   aboutToAppear(): void {
+    if (this.launch !== null) this.launchStartedAt = Date.now();
     this.launchListener = (feedback: DeckLaunchFeedback | null): void => {
+      const wasActive = this.launch !== null;
       this.launch = feedback;
-      this.updateStageProgress();
+      if (feedback && !wasActive) {
+        this.launchStartedAt = Date.now();
+        this.launchElapsedSec = 0;
+      } else if (!feedback) {
+        this.launchStartedAt = 0;
+        this.launchElapsedSec = 0;
+      }
+      this.syncPhaseTicker();
     };
     DeckLaunchFeedbackService.getInstance().subscribe(this.launchListener);
     this.listener = (state: EngineState, message: string): void => {
@@ -125,15 +136,33 @@ export struct WineEngineBlockingOverlay {
   }
 
   private syncPhaseTicker(): void {
-    if (this.isBusy() && this.phaseTicker < 0) {
+    const active = this.isBusy() || this.launch !== null;
+    if (active && this.phaseTicker < 0) {
       this.phaseTicker = setInterval(() => {
-        this.elapsedSec = Math.floor(WineEngineService.getInstance().getPreparationElapsedMs() / 1000);
+        if (this.isBusy()) {
+          this.elapsedSec = Math.floor(WineEngineService.getInstance().getPreparationElapsedMs() / 1000);
+        }
+        if (this.launchStartedAt > 0) {
+          this.launchElapsedSec = Math.floor((Date.now() - this.launchStartedAt) / 1000);
+        }
       }, 1000);
-    } else if (!this.isBusy() && this.phaseTicker >= 0) {
+    } else if (!active && this.phaseTicker >= 0) {
       clearInterval(this.phaseTicker);
       this.phaseTicker = -1;
     }
     this.updateStageProgress();
+  }
+
+  private deckHint(): string {
+    if (this.isBusy()) {
+      const phase = this.detail();
+      return this.launch?.hint ? (phase + '\n' + this.launch.hint) : phase;
+    }
+    const base = this.launch?.hint ?? '';
+    if (this.launchElapsedSec >= 8 && base.length > 0 && !base.includes('秒')) {
+      return base + '（已等待 ' + this.launchElapsedSec + ' 秒）';
+    }
+    return base;
   }
 
   private title(): string {
@@ -161,8 +190,13 @@ export struct WineEngineBlockingOverlay {
   private panelDetail(): string {
     if (this.state === EngineState.ERROR) return '可重新启动，或返回主页检查 Wine 设置';
     if (this.isBusy()) return this.detail();
-    if (this.launch?.hint) return this.launch.hint;
-    if (this.launch) return 'Wine 已就绪，正在等待游戏创建窗口';
+    if (this.launch?.hint) {
+      if (this.launchElapsedSec >= 8 && !this.launch.hint.includes('秒')) {
+        return this.launch.hint + '（已等待 ' + this.launchElapsedSec + ' 秒）';
+      }
+      return this.launch.hint;
+    }
+    if (this.launch) return 'Wine 已就绪，正在等待程序创建窗口';
     return this.detail();
   }
 
@@ -170,8 +204,12 @@ export struct WineEngineBlockingOverlay {
     if (this.launch && !this.launch.classic && this.state !== EngineState.ERROR) {
       DeckLaunchScreen({ title: this.launch.title, cover: this.launch.cover,
         builtin: this.launch.builtin, message: this.isBusy() ? this.message : this.launch.message,
-        hint: this.launch.hint ?? (this.isBusy() ? this.detail() : ''),
-        animate: this.launcher, origin: this.launcher ? this.launch.origin : undefined })
+        hint: this.deckHint(),
+        animate: this.launcher, origin: this.launcher ? this.launch.origin : undefined,
+        primaryActionLabel: this.isBusy() ? '' : (this.launch.primaryActionLabel ?? ''),
+        onPrimaryAction: this.isBusy() ? undefined : this.launch.onPrimaryAction,
+        secondaryActionLabel: this.isBusy() ? '' : (this.launch.secondaryActionLabel ?? ''),
+        onSecondaryAction: this.isBusy() ? undefined : this.launch.onSecondaryAction })
         .width('100%').height('100%').zIndex(1000)
     } else if (this.launch || this.isBusy() || this.state === EngineState.ERROR) {
       Stack() {
@@ -224,6 +262,25 @@ export struct WineEngineBlockingOverlay {
                 })
               }.width('100%').justifyContent(FlexAlign.SpaceBetween)
             }.width('100%').padding({ top: 4 })
+          }
+          if (this.state !== EngineState.ERROR && !this.isBusy() && this.launch &&
+            (this.launch.primaryActionLabel || this.launch.secondaryActionLabel)) {
+            Row({ space: 10 }) {
+              if (this.launch.primaryActionLabel && this.launch.onPrimaryAction) {
+                Button(this.launch.primaryActionLabel).height(40).borderRadius(12).fontSize(13)
+                  .fontWeight(FontWeight.Medium).padding({ left: 16, right: 16 })
+                  .backgroundColor(skinColor('accent')).fontColor('#FFFFFFFF')
+                  .onClick((): void => { this.launch?.onPrimaryAction?.(); })
+                  .id('wine-engine-launch-primary-action')
+              }
+              if (this.launch.secondaryActionLabel && this.launch.onSecondaryAction) {
+                Button(this.launch.secondaryActionLabel).height(40).borderRadius(12).fontSize(13)
+                  .padding({ left: 16, right: 16 })
+                  .backgroundColor(skinColor('search_background')).fontColor(skinColor('text_primary'))
+                  .onClick((): void => { this.launch?.onSecondaryAction?.(); })
+                  .id('wine-engine-launch-secondary-action')
+              }
+            }.justifyContent(FlexAlign.Center).padding({ top: 4 })
           }
           if (this.state === EngineState.ERROR) {
             Row({ space: 12 }) {

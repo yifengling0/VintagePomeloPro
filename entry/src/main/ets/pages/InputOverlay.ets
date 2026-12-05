@@ -1112,6 +1112,11 @@ struct InputOverlayPage {
     .width('100%').height('100%')
     .backgroundColor('#00000000')
     .id('wine-input-overlay-page')
+    .onHover((hovered: boolean): void => {
+      if (!hovered) {
+        WineWindowManager.getInstance().notePointerHoverLeave(WineWindowManager.getInstance().getDesktopRootId());
+      }
+    })
     .onKeyEvent((ev: KeyEvent): void => this.handleHardwareKey(ev))
     .onAreaChange((_oldValue: Area, area: Area): void => {
       this.overlayW = area.width as number;

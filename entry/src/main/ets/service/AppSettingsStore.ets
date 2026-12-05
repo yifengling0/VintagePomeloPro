@@ -16,6 +16,7 @@ import {
   DisplayMode,
   GlobalSettings,
   GameBackgroundMode,
+  HostCursorMode,
   SortMode,
   UiSkin,
   WineLanguage,
@@ -24,6 +25,7 @@ import {
   createDefaultAppSettings,
   createDefaultGlobalSettings,
   normalizeGraphicsLaunchPreset,
+  normalizeHostCursorMode,
   normalizeAppWineTranslationEngine,
   normalizeWineLanguage,
   normalizeWineTranslationEngine
@@ -43,6 +45,7 @@ const BENTO_STATE_KEY = 'console_bento_state_v1';
 const DXVK_DEPTH_STORAGE_KEY = 'winehua_dxvk_depth_d32_v1';
 const RENDER_MODE_KEY = 'winehua_render_mode_v1';
 const OPENGL_BACKEND_KEY = 'winehua_opengl_backend_v1';
+const ONBOARDING_COMPLETED_KEY = 'onboarding_completed_v1';
 // v6 briefly selected single-app on tablets.  Keep the product's desktop
 // workflow as the default and migrate only those tablet installations back.
 const PLATFORM_DEFAULTS_KEY = 'platform_defaults_v7';
@@ -99,6 +102,7 @@ export class AppSettingsStore {
   private openGLBackend: string = OPENGL_BACKEND_AUTO;
   private dxvkDepthD32: boolean = false;
   private gpuBcUploadBuilt: boolean = false;
+  private onboardingCompleted: boolean = false;
 
   static getInstance(): AppSettingsStore {
     if (!AppSettingsStore.instance) AppSettingsStore.instance = new AppSettingsStore();
@@ -114,11 +118,13 @@ export class AppSettingsStore {
     } catch (_) {
       this.gpuBcUploadBuilt = false;
     }
+    const hadSavedGlobal = (this.store.getSync(GLOBAL_KEY, '') as string).length > 0;
     this.loadGlobal();
     await this.applyPlatformDefaults();
     this.loadApps();
     this.libraryPath = this.store.getSync(LIBRARY_PATH_KEY, '') as string;
     this.loadRecentLaunches();
+    this.loadOnboardingState(hadSavedGlobal);
     this.sgdbApiKey = this.store.getSync(SGDB_KEY, '') as string;
     this.loadBentoState();
     this.loadRenderMode();
@@ -300,6 +306,7 @@ export class AppSettingsStore {
       controlBarPositionX: current.controlBarPositionX,
       controlBarPositionY: current.controlBarPositionY,
       virtualMouseConfig: cloneVirtualMouseConfig(current.virtualMouseConfig),
+      hostCursorMode: normalizeHostCursorMode(current.hostCursorMode),
       controlOpacity: current.controlOpacity,
       gamepadDeadzone: current.gamepadDeadzone,
       controllerOutputMode: current.controllerOutputMode ?? 'dinput',
@@ -375,6 +382,7 @@ export class AppSettingsStore {
         controlBarPositionY: Math.max(0, Math.min(1,
           stored.controlBarPositionY ?? defaults.controlBarPositionY)),
         virtualMouseConfig: cloneVirtualMouseConfig(stored.virtualMouseConfig ?? defaults.virtualMouseConfig),
+        hostCursorMode: normalizeHostCursorMode(stored.hostCursorMode),
         controlOpacity: stored.controlOpacity ?? defaults.controlOpacity,
         gamepadDeadzone: stored.gamepadDeadzone ?? defaults.gamepadDeadzone,
         controllerOutputMode: (stored.controllerOutputMode === 'keyboard_legacy')
@@ -494,6 +502,7 @@ export class AppSettingsStore {
       controlBarPositionX: current.controlBarPositionX,
       controlBarPositionY: current.controlBarPositionY,
       virtualMouseConfig: cloneVirtualMouseConfig(current.virtualMouseConfig),
+      hostCursorMode: normalizeHostCursorMode(current.hostCursorMode),
       controlOpacity: current.controlOpacity,
       gamepadDeadzone: current.gamepadDeadzone,
       controllerOutputMode: current.controllerOutputMode ?? 'dinput',
@@ -535,6 +544,7 @@ export class AppSettingsStore {
       controlBarPositionX: current.controlBarPositionX,
       controlBarPositionY: current.controlBarPositionY,
       virtualMouseConfig: cloneVirtualMouseConfig(current.virtualMouseConfig),
+      hostCursorMode: normalizeHostCursorMode(current.hostCursorMode),
       controlOpacity: current.controlOpacity,
       gamepadDeadzone: current.gamepadDeadzone,
       controllerOutputMode: current.controllerOutputMode ?? 'dinput',
@@ -576,6 +586,7 @@ export class AppSettingsStore {
       controlBarPositionX: Math.max(0, Math.min(1, x)),
       controlBarPositionY: Math.max(0, Math.min(1, y)),
       virtualMouseConfig: cloneVirtualMouseConfig(current.virtualMouseConfig),
+      hostCursorMode: normalizeHostCursorMode(current.hostCursorMode),
       controlOpacity: current.controlOpacity,
       gamepadDeadzone: current.gamepadDeadzone,
       controllerOutputMode: current.controllerOutputMode ?? 'dinput',
@@ -618,6 +629,7 @@ export class AppSettingsStore {
       controlBarPositionX: current.controlBarPositionX,
       controlBarPositionY: current.controlBarPositionY,
       virtualMouseConfig: cloneVirtualMouseConfig(current.virtualMouseConfig),
+      hostCursorMode: normalizeHostCursorMode(current.hostCursorMode),
       controlOpacity: current.controlOpacity,
       gamepadDeadzone: current.gamepadDeadzone,
       controllerOutputMode: current.controllerOutputMode ?? 'dinput',
@@ -659,6 +671,54 @@ export class AppSettingsStore {
       controlBarPositionX: current.controlBarPositionX,
       controlBarPositionY: current.controlBarPositionY,
       virtualMouseConfig: cloneVirtualMouseConfig(current.virtualMouseConfig),
+      hostCursorMode: normalizeHostCursorMode(current.hostCursorMode),
+      controlOpacity: current.controlOpacity,
+      gamepadDeadzone: current.gamepadDeadzone,
+      controllerOutputMode: current.controllerOutputMode ?? 'dinput',
+      outputScale: current.outputScale,
+      d3dRendererPreference: current.d3dRendererPreference,
+      preserveUserDataOnReset: current.preserveUserDataOnReset,
+      showFpsHud: current.showFpsHud,
+      performanceHud: normalizePerformanceHud(current.performanceHud)
+    });
+  }
+
+  async setHostCursorMode(value: HostCursorMode): Promise<void> {
+    const normalized = normalizeHostCursorMode(value);
+    const current = this.globalSettings;
+    if (normalizeHostCursorMode(current.hostCursorMode) === normalized &&
+      current.hostCursorMode === normalized) {
+      return;
+    }
+    await this.saveGlobalSettings({
+      defaultDisplayMode: current.defaultDisplayMode,
+      wineLanguage: current.wineLanguage,
+      desktopOrientation: current.desktopOrientation,
+      desktopWindowMode: current.desktopWindowMode,
+      gameModeEnabled: current.gameModeEnabled === true,
+      gameMode: normalizeGameModeSettings(current.gameMode),
+      keepScreenOn: current.keepScreenOn,
+      wineTranslationEngine: normalizeWineTranslationEngine(current.wineTranslationEngine),
+      wineDisplayRoute: current.wineDisplayRoute === 'x11' ? 'x11' : 'wayland',
+      systemOpenEnabled: current.systemOpenEnabled === true,
+      box64Preset: current.box64Preset,
+      desktopInputProfileId: current.desktopInputProfileId,
+      viewMode: current.viewMode,
+      uiSkin: current.uiSkin,
+      consoleCardLayout: current.consoleCardLayout,
+      consolePalette: current.consolePalette,
+      themeMode: current.themeMode,
+      useGlassEffect: current.useGlassEffect,
+      usePageBackground: current.usePageBackground,
+      pageBackgroundUri: current.pageBackgroundUri,
+      virtualInputEnabled: current.virtualInputEnabled,
+      showVirtualControls: current.showVirtualControls,
+      autoHideVirtualControls: current.autoHideVirtualControls,
+      controlBarDirection: current.controlBarDirection,
+      controlBarPositionX: current.controlBarPositionX,
+      controlBarPositionY: current.controlBarPositionY,
+      virtualMouseConfig: cloneVirtualMouseConfig(current.virtualMouseConfig),
+      hostCursorMode: normalized,
       controlOpacity: current.controlOpacity,
       gamepadDeadzone: current.gamepadDeadzone,
       controllerOutputMode: current.controllerOutputMode ?? 'dinput',
@@ -797,5 +857,29 @@ export class AppSettingsStore {
   /** 最近启动的 appId 列表 (最新在前)。 */
   getRecentLaunches(): string[] {
     return this.recentLaunches.slice();
+  }
+
+  private loadOnboardingState(hadSavedGlobal: boolean): void {
+    if (!this.store) return;
+    const raw = this.store.getSync(ONBOARDING_COMPLETED_KEY, '') as string;
+    if (raw === '1') {
+      this.onboardingCompleted = true;
+    } else if (raw === '0') {
+      this.onboardingCompleted = false;
+    } else {
+      // 全新安装（无历史全局设置与启动记录）默认展示新手指引；老用户升级不打扰。
+      this.onboardingCompleted = hadSavedGlobal || this.recentLaunches.length > 0;
+    }
+  }
+
+  hasCompletedOnboarding(): boolean {
+    return this.onboardingCompleted;
+  }
+
+  async setOnboardingCompleted(completed: boolean): Promise<void> {
+    this.onboardingCompleted = completed;
+    if (!this.store) return;
+    await this.store.put(ONBOARDING_COMPLETED_KEY, completed ? '1' : '0');
+    await this.store.flush();
   }
 }

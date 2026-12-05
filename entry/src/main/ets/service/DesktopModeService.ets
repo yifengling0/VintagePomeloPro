@@ -1,17 +1,15 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
 
 const DOMAIN: number = 0x0000;
 const STORE_NAME: string = 'desktop_mode';
 const KEY_MODE: string = 'mode';
 export const MODE_VIRTUAL: string = 'virtual';   // 虚拟桌面: 桌面合成器 + 独立窗口
 export const MODE_FUSION: string = 'fusion';     // 融合/多窗口: 每窗口独立 OHOS 窗口
-// 默认模式按设备: Pad/phone 首装维持虚拟桌面, PC/2in1 维持融合 —
-// 无存储值时各设备沿用既有体验, 只有用户显式切换才改变 (phone 由 applyModePolicy 强制虚拟)
-const DEFAULT_MODE: string = (deviceInfo.deviceType === '2in1' || deviceInfo.deviceType === 'pc') ?
-  MODE_FUSION : MODE_VIRTUAL;
+// 默认模式统一为虚拟桌面（phone 恒虚拟桌面；Pad 与 PC/2in1 均默认虚拟桌面，
+// 用户仍可在系统设置中显式切换融合/多窗口）。
+const DEFAULT_MODE: string = MODE_VIRTUAL;
 
 // 桌面模式 (Pad/PC 可切, phone 恒虚拟桌面):
 // 持久化用户选择。生效时机: 仅应用启动 — WineWindowManager.init 读此值

@@ -9,6 +9,9 @@ import { WineWindowManager } from '../service/WineWindowManager';
 import { PopupWindowManager } from '../service/PopupWindowManager';
 import { AppSettingsStore } from '../service/AppSettingsStore';
 import { DeviceCapabilityPolicy } from '../common/DeviceCapabilityPolicy';
+import { InputRouter } from '../service/InputRouter';
+import { InputDispatcher } from '../service/InputDispatcher';
+import { GamepadManager } from '../service/GamepadManager';
 
 const DOMAIN = 0x0000;
 const TAG = 'WWA';
@@ -134,12 +137,20 @@ export default class WineWindowAbility extends UIAbility {
           try { testNapi.setToplevelVisible(this.toplevelId, true); } catch (_) {}
         } else if (eventType === window.WindowEventType.WINDOW_ACTIVE ||
           eventType === window.WindowEventType.WINDOW_INACTIVE) {
-          WineWindowManager.getInstance().notePointerWindowFocus(this.toplevelId,
-            eventType === window.WindowEventType.WINDOW_ACTIVE);
+          const active = eventType === window.WindowEventType.WINDOW_ACTIVE;
+          WineWindowManager.getInstance().notePointerWindowFocus(this.toplevelId, active);
+          if (active) {
+            try { testNapi.setToplevelVisible(this.toplevelId, true); } catch (_) {}
+          } else {
+            GamepadManager.getInstance().releaseAll();
+            InputDispatcher.getInstance().releaseAll('wine-window-inactive');
+            InputRouter.getInstance().releaseWindowSource(this.toplevelId, 'physical');
+          }
         } else if (eventType === window.WindowEventType.WINDOW_HIDDEN) {
           // 2in1 融合: 失焦也会 HIDDEN, surface 仍可呈现。只关输入, 不停 GPU
           // (停渲染会出现任务栏两个图标、切过去黑屏)。对齐 master/main-ui。
           hilog.info(DOMAIN, TAG, '[WWA] #%{public}d  WINDOW_HIDDEN → suppress input', this.toplevelId);
+          WineWindowManager.getInstance().notePointerWindowFocus(this.toplevelId, false);
           try { testNapi.setToplevelVisible(this.toplevelId, false); } catch (_) {}
         }
       });
@@ -203,6 +214,7 @@ export default class WineWindowAbility extends UIAbility {
     AppReviewService.background(this.context);
     X11ClipboardService.background(this.context);
     this.foreground = false;
+    WineWindowManager.getInstance().notePointerWindowFocus(this.toplevelId, false);
     WineWindowManager.getInstance().noteAbilityForeground(this.toplevelId, false);
     WineImeCoordinator.getInstance().background(this.mainWindow);
     hilog.info(DOMAIN, TAG, '[WWA] onBackground tl=%{public}d', this.toplevelId);

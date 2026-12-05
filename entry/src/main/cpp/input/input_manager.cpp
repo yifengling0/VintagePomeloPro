@@ -281,6 +281,9 @@ void InputManager::SendPointerEvent(uint32_t tl, int action, double px, double p
         // 6A: moveGrab 状态查询直呼注入的 MoveGrabHandler (原两行转发)
         if (action == ACT_MOVE && moveGrab_->IsActive() &&
             moveGrab_->GetToplevelId() == tl) {
+            seat->SetCursorPosition(tl, *desktopRootToplevelId_,
+                                    static_cast<int>(wl_fixed_to_double(globalX)),
+                                    static_cast<int>(wl_fixed_to_double(globalY)));
             queue_.EnqueueMotion(tl, nullptr, 0, 0, globalX, globalY, false);
             return;
         }
@@ -380,8 +383,13 @@ void InputManager::SendPointerEvent(uint32_t tl, int action, double px, double p
         // 补上窗口位置还原为绝对坐标, 供 compositor 绝对定位 (不在此做
         // 局部→全局往返, 消费侧不再二次读 st->x, 避免双线程基准漂移)
         if (action == ACT_MOVE && moveGrab_->IsActive() &&
-            moveGrab_->GetToplevelId() == tl) {
-            queue_.EnqueueMotion(tl, nullptr, 0, 0, globalX, globalY, false);
+            (moveGrab_->GetToplevelId() == tl ||
+             (desktopPointer && tl == *desktopRootToplevelId_))) {
+            const uint32_t grabTl = moveGrab_->GetToplevelId();
+            seat->SetCursorPosition(grabTl, desktopPointer ? *desktopRootToplevelId_ : grabTl,
+                                    static_cast<int>(wl_fixed_to_double(desktopPointer ? globalX : wx)),
+                                    static_cast<int>(wl_fixed_to_double(desktopPointer ? globalY : wy)));
+            queue_.EnqueueMotion(grabTl, nullptr, 0, 0, globalX, globalY, false);
             return;
         }
         // PC 模式: wx/wy 即窗口局部坐标, 无需额外变换
@@ -478,6 +486,7 @@ void InputManager::SendPointerEvent(uint32_t tl, int action, double px, double p
             // 保留 enter (PAL2 点菜单依赖); 指针尚未聚焦该 surface 时也必须
             // enter, 否则 button 无焦点投递
             const bool skipEnter = fromMouse
+                && (!policy_->CompositorRoutesInput() || tl != *desktopRootToplevelId_)
                 && PointerExtras::GetInstance()->HasRelativePointerForSurface(pressTargetSurf)
                 && pressTargetSurf != nullptr
                 && tracker_.PointerFocusedSurfaceIs(pressTargetSurf);

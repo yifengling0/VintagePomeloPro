@@ -598,5 +598,37 @@ function fixture() {
       assert.equal(f.service.isSteamGameStarting(game.id, request.sessionId), false);
     }
   }
-  console.log('Steam real-window readiness, bootstrap handoff, warm navigation, bounded timeout and error propagation: PASS');
+  { // Cold Wine init + late WebHelper extends wait cleanly so slow first-boot Steam succeeds past 90s.
+    const f = fixture(); f.setState(models.EngineState.READY); f.steamCards.push(steamApp);
+    const tasks = taskExports.HostWindowTasks.getInstance(); tasks.reset(); tasks.markLauncherForeground();
+    f.processes.push({ pid: 82, sessionId: 'cold-steam', path: 'C:/Steam/steam.exe', state: 'running' });
+    let elapsed = 0, resumed = null;
+    const hints = [];
+    f.service.resume = async session => { resumed = session; };
+    f.onWait(() => {
+      elapsed += 250;
+      if (elapsed === 95000) {
+        f.processes.push({ pid: 83, sessionId: 'cold-cef', path: 'C:/Steam/bin/cef/cef.win7x64/steamwebhelper.exe', state: 'running' });
+      }
+      if (elapsed === 140000) {
+        tasks.onEvent(97, 'created', JSON.stringify({ sessionId: 'cold-cef', clientPid: 83 }));
+      }
+    });
+    const ready = await f.service.waitForSteamClientWindow(steamApp, launched, tasks.navigationSerial(),
+      undefined, undefined, undefined, { coldWineInit: true, onHint: value => hints.push(value) });
+    assert.equal(elapsed, 142000);
+    assert.equal(ready.toplevelId, 97);
+    assert.equal(resumed, ready);
+  }
+  { // User cancellation / jump-to-desktop exits Steam wait cleanly without throwing timeout.
+    const f = fixture(); f.setState(models.EngineState.READY); f.steamCards.push(steamApp);
+    const tasks = taskExports.HostWindowTasks.getInstance(); tasks.reset(); tasks.markLauncherForeground();
+    let ticks = 0, cancelled = false;
+    f.onWait(() => { if (++ticks >= 4) cancelled = true; });
+    const result = await f.service.waitForSteamClientWindow(steamApp, launched, tasks.navigationSerial(),
+      undefined, undefined, undefined, { isCancelled: () => cancelled });
+    assert.equal(result, null);
+    assert.equal(ticks, 4);
+  }
+  console.log('Steam real-window readiness, bootstrap handoff, warm navigation, cold-init extension, user cancel, bounded timeout and error propagation: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

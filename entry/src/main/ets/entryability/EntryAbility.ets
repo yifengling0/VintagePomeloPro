@@ -21,6 +21,7 @@ export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
   private titleButtonRectCallback: ((rect: window.TitleButtonRect) => void) | null = null;
   private windowRectCallback: (() => void) | null = null;
+  private windowEventCallback: ((eventType: number) => void) | null = null;
   // A routed page can briefly change the window layout while it enters or
   // leaves an editor. That transaction reports an empty title-button rect on
   // some tablet/desktop shells even though the controls return afterwards.
@@ -186,6 +187,20 @@ export default class EntryAbility extends UIAbility {
           hilog.warn(DOMAIN, 'EntryAbility', 'windowRectChange unavailable: %{public}s',
             JSON.stringify(error));
         }
+        this.windowEventCallback = (eventType: number): void => {
+          if (eventType === window.WindowEventType.WINDOW_ACTIVE) {
+            WineWindowManager.getInstance().setEntryPointerHostFocused(true);
+          } else if (eventType === window.WindowEventType.WINDOW_INACTIVE ||
+            eventType === window.WindowEventType.WINDOW_HIDDEN) {
+            WineWindowManager.getInstance().setEntryPointerHostFocused(false);
+          }
+        };
+        try {
+          mainWin.on('windowEvent', this.windowEventCallback);
+        } catch (error) {
+          hilog.warn(DOMAIN, 'EntryAbility', 'windowEvent unavailable: %{public}s',
+            JSON.stringify(error));
+        }
       }
       hilog.info(DOMAIN, 'EntryAbility', 'Succeeded in loading the content.');
       this.openMembershipWant();
@@ -211,8 +226,15 @@ export default class EntryAbility extends UIAbility {
       } catch (_) {
       }
     }
+    if (this.mainWindow && this.windowEventCallback) {
+      try {
+        this.mainWindow.off('windowEvent', this.windowEventCallback);
+      } catch (_) {
+      }
+    }
     this.titleButtonRectCallback = null;
     this.windowRectCallback = null;
+    this.windowEventCallback = null;
     WineImeCoordinator.getInstance().unobserveWindow(this.mainWindow);
     this.mainWindow = null;
     AppStorage.setOrCreate('libraryTitleButtonInsetVp', 0);

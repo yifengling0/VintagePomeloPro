@@ -90,7 +90,7 @@ export struct VirtualInputOverlay {
   @Prop @Watch('onControlBarPositionChanged') controlBarPositionY: number = 0;
   @Prop @Watch('onControlBarPositionChanged') showDesktopFullscreen: boolean = false;
   @StorageProp('vdImmersive') private desktopFullscreen: boolean = false;
-  @StorageProp('vpp.hostCursorMode') private hostCursorMode: HostCursorMode = 'auto';
+  @StorageProp('vpp.hostCursorMode') private hostCursorMode: HostCursorMode = 'show';
   @Prop @Watch('onTouchpadModeChanged') touchpadMode: boolean = false;
   /** 触摸板箭头指针；关闭后仍移动与点击，只是不画光标。 */
   @Prop showCursor: boolean = true;
@@ -1507,7 +1507,7 @@ export struct VirtualInputOverlay {
   private handleOverlayMouse(event: MouseEvent): void {
     if (this.gamePanel) return;
     if (!this.pointerEventGate.shouldHandleMouse(event.source, event.sourceTool)) return;
-    this.virtualCursorActive = false;
+    if (this.virtualCursorActive) this.virtualCursorActive = false;
     if (!this.hideToolbar && this.handleToolbarOverlayMouse(event)) return;
     if (this.editMode) {
       event.stopPropagation();
@@ -2244,6 +2244,7 @@ export struct VirtualInputOverlay {
   }
 
   private handleToolbarOverlayMouse(event: MouseEvent): boolean {
+    if (event.action === MouseAction.Move && !this.toolbarMouseTracking) return false;
     const x = Number(event.x);
     const y = Number(event.y);
     const action = this.toolbarActionAt(x, y);
@@ -2396,12 +2397,12 @@ export struct VirtualInputOverlay {
     Button({ type: ButtonType.Circle }) {
       Column({ space: 0 }) {
         Image($r('app.media.virtual_mouse_arrow')).width(17).height(17).objectFit(ImageFit.Contain)
-        Text(this.hostCursorMode === 'auto' ? 'AUTO' : this.hostCursorMode === 'show' ? 'ON' : 'OFF')
+        Text(this.hostCursorMode === 'show' ? '显示' : this.hostCursorMode === 'auto' ? '自动' : '隐藏')
           .fontSize(7).fontWeight(FontWeight.Bold).fontColor(this.themeToolbarText)
       }
     }
     .width(36).height(36)
-    .backgroundColor(this.hostCursorMode === 'auto' ? this.themeToolbarBackground : this.overlayArgb(this.themeAccent, 0.36))
+    .backgroundColor(this.themeToolbarBackground)
     .border({ width: 1, color: this.toolbarBorderColor() })
     .shadow({ radius: 8, color: '#66000000', offsetX: 0, offsetY: 2 })
     .id('wine-input-system-cursor')

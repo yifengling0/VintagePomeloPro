@@ -10,7 +10,9 @@ import { HostWindowTasks, HostWindowTask } from './HostWindowTasks';
 import { InputDispatcher } from './InputDispatcher';
 import {
   DesktopWindowMode,
+  HostCursorMode,
   ScreenOrientationSetting,
+  normalizeHostCursorMode,
   resolveCornerSafeMarginPx,
   WinePresentationMode
 } from '../model/AppModels';
@@ -25,8 +27,9 @@ const DOMAIN = 0x0000;
 const TAG = 'WineWM';
 const DESKTOP_SESSION_ID = 'desktop';
 const CURSOR_HIDE_SETTLE_MS = 40;
+const CURSOR_DRAWN_RELEASE_MS = 80;
 export type SessionAssociationCallback = (sessionId: string, clientPid: number, toplevelId: number) => void;
-export type HostCursorMode = 'auto' | 'show' | 'hide';
+export { HostCursorMode } from '../model/AppModels';
 
 class RequestedHostGeometry {
   x: number = 0;
@@ -84,12 +87,16 @@ export class WineWindowManager {
   private cursorHiddenToplevel: number = 0;
   private cursorDrawnToplevel: number = 0;
   private cursorHideTimer: number = -1;
+  private cursorDrawnReleaseTimer: number = -1;
   private inactivePointerWindows: Set<number> = new Set();
   private effectiveHidden: boolean = false;
+  private nativeHostCursorForcedVisible: boolean | null = null;
   private gamePointerPanelOpen: boolean = false;
-  private hostCursorMode: HostCursorMode = 'auto';
+  private hostCursorMode: HostCursorMode = 'show';
   private hostCursorMenuOpen: boolean = false;
+  private desktopWindowFocused: boolean = true;
   private entryPointerHostForeground: boolean = true;
+  private entryPointerHostFocused: boolean = true;
   private desktopRootId: number = 0;
   private desktopEmbeddedHost: boolean | null = null;
 
@@ -292,6 +299,8 @@ export class WineWindowManager {
     }
     testNapi.setPointerLockCallback((active: boolean, fromToplevel: number, relative: boolean, drawn: boolean) =>
       this.onPointerCursor(active, fromToplevel, relative, drawn));
+    this.setHostCursorMode(
+      normalizeHostCursorMode(AppSettingsStore.getInstance().getGlobalSettings().hostCursorMode), false);
 
     // Returning to the launcher is an explicit foreground choice. Existing
     // desktop windows are restored through the task activator, never by init.
@@ -763,8 +772,54 @@ export class WineWindowManager {
       this.inactivePointerWindows.delete(id);
     } else {
       this.inactivePointerWindows.add(id);
+      if (id > 0) {
+        try { testNapi.clearGuestCursorPosition(id); } catch (_) {}
+      }
     }
     this.applyPointerVisibility();
+  }
+
+  noteDesktopWindowFocus(focused: boolean): void {
+    this.desktopWindowFocused = focused;
+    if (!focused && this.desktopRootId > 0) {
+      try { testNapi.clearGuestCursorPosition(this.desktopRootId); } catch (_) {}
+    }
+    this.applyPointerVisibility();
+  }
+
+  setEntryPointerHostFocused(focused: boolean): void {
+    this.entryPointerHostFocused = focused;
+    if (!focused && this.desktopRootId > 0) {
+      try { testNapi.clearGuestCursorPosition(this.desktopRootId); } catch (_) {}
+    }
+    this.applyPointerVisibility();
+  }
+
+  isPointerWindowFocused(toplevelId: number): boolean {
+    if (toplevelId <= 0) return false;
+    if (this.desktopOwns(toplevelId)) {
+      if (this.desktopAbilityRunning || DeviceCapabilityPolicy.usesManagedWineWindows()) {
+        return this.desktopAbilityForeground && this.desktopWindowFocused;
+      }
+      return !this.desktopLauncherVisible && this.entryPointerHostForeground && this.entryPointerHostFocused;
+    }
+    return this.foregroundAbilities.has(toplevelId) && !this.inactivePointerWindows.has(toplevelId);
+  }
+
+  notePointerHoverLeave(outputId: number): void {
+    if (outputId > 0) {
+      try { testNapi.clearGuestCursorPosition(outputId); } catch (_) {}
+    }
+    if (this.cursorDrawnToplevel > 0 &&
+      (this.cursorDrawnToplevel === outputId || (outputId === this.desktopRootId && this.desktopOwns(this.cursorDrawnToplevel)))) {
+      this.clearDrawnCursorRelease();
+      this.cursorDrawnToplevel = 0;
+      this.applyPointerVisibility();
+    }
+  }
+
+  isHostCursorMenuOpen(): boolean {
+    return this.hostCursorMenuOpen;
   }
 
   private hostAbilityContext(): common.UIAbilityContext | null {
@@ -1585,6 +1640,10 @@ export class WineWindowManager {
       } catch (_) { /* ignore */ }
       try {
         subWin.on('windowEvent', (eventType: number) => {
+          if (eventType === window.WindowEventType.WINDOW_ACTIVE ||
+            eventType === window.WindowEventType.WINDOW_INACTIVE) {
+            this.notePointerWindowFocus(winId, eventType === window.WindowEventType.WINDOW_ACTIVE);
+          }
           if (eventType === window.WindowEventType.WINDOW_INACTIVE) {
             InputRouter.getInstance().releaseWindowSource(id, 'physical');
           }
@@ -1791,6 +1850,7 @@ export class WineWindowManager {
         AppStorage.setOrCreate('vdRestoring', true);
         try { await this.exitImmersiveFullscreen(win, true, 0); }
         finally { AppStorage.setOrCreate('vdRestoring', false); }
+        await this.applyProportionalFloatingBounds(win);
         AppStorage.setOrCreate('vdImmersive', false);
         hilog.info(DOMAIN, TAG, '[MW] recoverDesktopWindow OK');
       }
@@ -1799,7 +1859,61 @@ export class WineWindowManager {
     }
   }
 
-  /** PC 虚拟桌面 hover 菜单: 全屏 → 90% 浮窗 (进入可缩放窗口模式)。 */
+  /**
+   * PC 虚拟桌面窗口模式固定分辨率适配：
+   * Wine 虚拟桌面按屏幕原生比例固定分辨率运行，窗口按约 80% 屏高居中对齐精确内容比例
+   * （去除黑边），并锁定内容宽高比与拖拽改尺寸，避免拉歪或缩小后文字发虚。
+   */
+  async applyProportionalFloatingBounds(win: window.Window): Promise<void> {
+    try {
+      const d = this.getWineLaunchDisplay();
+      if (!d || d.width <= 0 || d.height <= 0) return;
+      const density = Math.max(1, d.densityPixels || 1);
+      let decorPx = Math.round(37 * density);
+      try {
+        const decorVp = win.getWindowDecorHeight();
+        if (decorVp >= 24 && decorVp <= 120) decorPx = Math.round(decorVp * density);
+      } catch (_) {}
+      const dockReservePx = Math.round(72 * density);
+      const maxWindowH = Math.max(480, d.height - dockReservePx - Math.round(24 * density));
+      const maxWindowW = Math.max(640, d.width - Math.round(48 * density));
+      const aspect = d.width / d.height;
+      let contentH = Math.min(Math.round(d.height * 0.80), Math.max(360, maxWindowH - decorPx));
+      let contentW = Math.round(contentH * aspect);
+      if (contentW > maxWindowW) {
+        contentW = maxWindowW;
+        contentH = Math.max(360, Math.round(contentW / aspect));
+      }
+      const winW = Math.max(640, contentW);
+      const winH = Math.max(480, contentH + decorPx);
+      const left = Math.max(0, Math.round((d.width - winW) / 2));
+      const top = Math.max(0, Math.round((d.height - dockReservePx - winH) / 2));
+      await win.resize(winW, winH);
+      await win.moveWindowTo(left, top);
+      let aspectLocked = false;
+      try {
+        await win.setContentAspectRatio(aspect, false, false);
+        aspectLocked = true;
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, '[MW] setContentAspectRatio skipped: %{public}s', JSON.stringify(err));
+      }
+      let dragResizeLocked = false;
+      try {
+        await win.setResizeByDragEnabled(false);
+        dragResizeLocked = true;
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, '[MW] setResizeByDragEnabled(false) skipped: %{public}s', JSON.stringify(err));
+      }
+      hilog.info(DOMAIN, TAG,
+        '[MW] floating desktop sized %{public}dx%{public}d (content=%{public}dx%{public}d decor=%{public}d aspect=%{public}s aspectLock=%{public}s dragLock=%{public}s) at (%{public}d,%{public}d)',
+        winW, winH, contentW, contentH, decorPx, aspect.toFixed(4),
+        aspectLocked ? 'yes' : 'no', dragResizeLocked ? 'yes' : 'no', left, top);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, '[MW] applyProportionalFloatingBounds skipped: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  /** PC 虚拟桌面 hover 菜单: 全屏 → 等比舒适浮窗 (进入可缩放窗口模式)。 */
   async restoreDesktopWindow(): Promise<void> {
     if (!this.desktopAbilityCtx) {
       hilog.warn(DOMAIN, TAG, '[MW] restoreDesktopWindow: no desktop ctx');
@@ -1809,13 +1923,9 @@ export class WineWindowManager {
       const win = await window.getLastWindow(this.desktopAbilityCtx);
       if (win) {
         await this.exitImmersiveFullscreen(win, false, 0);
-        const d = display.getDefaultDisplaySync();
-        const w = Math.max(640, Math.round(d.width * 0.9));
-        const h = Math.max(480, Math.round(d.height * 0.9));
-        await win.resize(w, h);
-        await win.moveWindowTo(Math.round((d.width - w) / 2), Math.round((d.height - h) / 2));
+        await this.applyProportionalFloatingBounds(win);
         AppStorage.setOrCreate('vdImmersive', false);
-        hilog.info(DOMAIN, TAG, '[MW] restoreDesktopWindow OK %{public}dx%{public}d', w, h);
+        hilog.info(DOMAIN, TAG, '[MW] restoreDesktopWindow OK');
       }
     } catch (e) {
       hilog.warn(DOMAIN, TAG, '[MW] restoreDesktopWindow failed: %{public}s', JSON.stringify(e));
@@ -1835,6 +1945,7 @@ export class WineWindowManager {
     this.desktopAbilityRootId = rootId;
     this.desktopAbilityRunning = true;
     this.desktopAbilityForeground = true;
+    this.desktopWindowFocused = true;
     // Lifecycle confirmation supersedes an OS request still awaiting completion.
     this.desktopAbilityRequest = null;
     HostWindowTasks.getInstance().markDesktopForeground();
@@ -1846,6 +1957,7 @@ export class WineWindowManager {
   markDesktopAbilityBackground(rootId: number): void {
     if (this.desktopAbilityRootId !== rootId) return;
     this.desktopAbilityForeground = false;
+    this.desktopWindowFocused = false;
     hilog.info(DOMAIN, TAG, '[MW] DesktopAbility background for root #%{public}d', rootId);
     // 回到悬浮/后台: 即使 wine 相对模式仍存活也禁止隐藏 → 恢复系统光标
     this.applyPointerVisibility();
@@ -1855,6 +1967,7 @@ export class WineWindowManager {
     if (this.desktopAbilityRootId !== rootId) return;
     this.desktopAbilityRunning = false;
     this.desktopAbilityForeground = false;
+    this.desktopWindowFocused = false;
     this.desktopAbilityRequest = null;
     // 浮窗模式: 桌面窗口关闭/缩小 → Index 小浮窗重现 (AppStorage 驱动 @StorageProp)
     AppStorage.setOrCreate('desktopWindowActive', false);
@@ -1895,8 +2008,8 @@ export class WineWindowManager {
       return this.foregroundAbilities.has(fromToplevel) && !this.inactivePointerWindows.has(fromToplevel);
     }
     if (this.desktopAbilityRunning || DeviceCapabilityPolicy.usesManagedWineWindows()) {
-      if (!this.desktopAbilityForeground) return false;
-    } else if (this.desktopLauncherVisible || !this.entryPointerHostForeground) {
+      if (!this.desktopAbilityForeground || !this.desktopWindowFocused) return false;
+    } else if (this.desktopLauncherVisible || !this.entryPointerHostForeground || !this.entryPointerHostFocused) {
       return false;
     }
     return drawn || fromToplevel !== this.desktopRootId;
@@ -1904,7 +2017,25 @@ export class WineWindowManager {
 
   private onPointerCursor(active: boolean, fromToplevel: number, relative: boolean, drawn: boolean): void {
     if (drawn) {
-      if (active || this.cursorDrawnToplevel === fromToplevel) this.cursorDrawnToplevel = active ? fromToplevel : 0;
+      if (active) {
+        this.clearDrawnCursorRelease();
+        this.cursorDrawnToplevel = fromToplevel;
+      } else if (this.cursorDrawnToplevel === fromToplevel) {
+        this.clearDrawnCursorRelease();
+        if (this.canHideCursor(fromToplevel, true)) {
+          // Avoid synchronous PtrVis SHOW/HIDE thrashing when moving across
+          // adjacent Wine surfaces inside the same focused host window.
+          this.cursorDrawnReleaseTimer = setTimeout((): void => {
+            this.cursorDrawnReleaseTimer = -1;
+            if (this.cursorDrawnToplevel === fromToplevel) {
+              this.cursorDrawnToplevel = 0;
+              this.applyPointerVisibility();
+            }
+          }, CURSOR_DRAWN_RELEASE_MS) as number;
+          return;
+        }
+        this.cursorDrawnToplevel = 0;
+      }
     } else if (relative) {
       this.pointerLockToplevel = active ? fromToplevel : 0;
     } else if (active && this.cursorHiddenToplevel !== fromToplevel) {
@@ -1915,7 +2046,7 @@ export class WineWindowManager {
       this.cursorHideTimer = setTimeout((): void => {
         this.cursorHideTimer = -1;
         this.applyPointerVisibility();
-      }, CURSOR_HIDE_SETTLE_MS);
+      }, CURSOR_HIDE_SETTLE_MS) as number;
     } else if (!active && this.cursorHiddenToplevel === fromToplevel) {
       this.clearExplicitCursorHide();
     }
@@ -1930,33 +2061,47 @@ export class WineWindowManager {
     }
   }
 
+  private clearDrawnCursorRelease(): void {
+    if (this.cursorDrawnReleaseTimer !== -1) {
+      clearTimeout(this.cursorDrawnReleaseTimer);
+      this.cursorDrawnReleaseTimer = -1;
+    }
+  }
+
   setGamePointerPanelOpen(open: boolean): void {
     this.gamePointerPanelOpen = open;
     this.applyPointerVisibility();
   }
 
-  setHostCursorMode(mode: HostCursorMode): void {
-    this.hostCursorMode = mode;
-    AppStorage.setOrCreate('vpp.hostCursorMode', mode);
-    testNapi.setHostCursorForcedVisible(mode === 'show' || this.hostCursorMenuOpen);
+  setHostCursorMode(mode: HostCursorMode, persist: boolean = true): void {
+    const normalized = normalizeHostCursorMode(mode);
+    this.hostCursorMode = normalized;
+    AppStorage.setOrCreate('vpp.hostCursorMode', normalized);
     this.applyPointerVisibility();
+    if (persist) {
+      void AppSettingsStore.getInstance().setHostCursorMode(normalized).catch((): void => {});
+    }
   }
 
   setHostCursorMenuOpen(open: boolean): void {
     this.hostCursorMenuOpen = open;
-    testNapi.setHostCursorForcedVisible(this.hostCursorMode === 'show' || open);
     this.applyPointerVisibility();
   }
 
   setEntryPointerHostForeground(foreground: boolean): void {
     this.entryPointerHostForeground = foreground;
+    if (foreground) this.entryPointerHostFocused = true;
+    else this.entryPointerHostFocused = false;
     this.applyPointerVisibility();
   }
 
   private clearPointerLockFor(id: number): void {
     this.inactivePointerWindows.delete(id);
     if (this.pointerLockToplevel === id) this.pointerLockToplevel = 0;
-    if (this.cursorDrawnToplevel === id) this.cursorDrawnToplevel = 0;
+    if (this.cursorDrawnToplevel === id) {
+      this.clearDrawnCursorRelease();
+      this.cursorDrawnToplevel = 0;
+    }
     if (this.cursorHiddenToplevel === id) this.clearExplicitCursorHide();
     this.applyPointerVisibility();
   }
@@ -1967,6 +2112,15 @@ export class WineWindowManager {
     this.foregroundAbilities.forEach((id: number): void => {
       activeHost = activeHost || this.canHideCursor(id, true);
     });
+    if (!activeHost) {
+      this.clearDrawnCursorRelease();
+    }
+    const forceHostCursor = this.hostCursorMode === 'show' || this.hostCursorMenuOpen ||
+      this.gamePointerPanelOpen || !activeHost;
+    if (forceHostCursor !== this.nativeHostCursorForcedVisible) {
+      this.nativeHostCursorForcedVisible = forceHostCursor;
+      try { testNapi.setHostCursorForcedVisible(forceHostCursor); } catch (_) {}
+    }
     const automaticHide = this.canHideCursor(this.pointerLockToplevel) || explicitlyHidden ||
       this.canHideCursor(this.cursorDrawnToplevel, true);
     const shouldHide = !this.gamePointerPanelOpen && !this.hostCursorMenuOpen &&
@@ -1975,8 +2129,9 @@ export class WineWindowManager {
     try {
       pointer.setPointerVisibleSync(!shouldHide);
       this.effectiveHidden = shouldHide;
-      hilog.info(DOMAIN, TAG, '[MW]PtrVis → %{public}s (relative=%{public}d explicit=%{public}d)',
-        shouldHide ? 'HIDE' : 'SHOW', this.pointerLockToplevel, this.cursorHiddenToplevel);
+      hilog.info(DOMAIN, TAG, '[MW]PtrVis → %{public}s (relative=%{public}d explicit=%{public}d drawn=%{public}d hostActive=%{public}d)',
+        shouldHide ? 'HIDE' : 'SHOW', this.pointerLockToplevel, this.cursorHiddenToplevel,
+        this.cursorDrawnToplevel, activeHost ? 1 : 0);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, '[MW] setPointerVisible failed: %{public}s', JSON.stringify(e));
     }

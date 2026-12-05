@@ -19,7 +19,7 @@ def function(source, signature):
 class NativeStartupWait(unittest.TestCase):
     def test_completion_without_exit_callback_and_cancel_deadline(self):
         source = (ROOT/'entry/src/main/cpp/wine/wine_launch.cpp').read_text()
-        predicate = re.search(r'WaitForLaunch\(p, (\[&\]\(\) \{.*?\}), 120000\)', source, re.S).group(1)
+        predicate = re.search(r'WaitForLaunch\(p, (\[&\]\(\) \{.*?\}), \d+\)', source, re.S).group(1)
         harness = r"""
 #include <atomic>
 #include <cassert>

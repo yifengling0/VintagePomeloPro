@@ -43,7 +43,7 @@ export class InputDispatcher {
 
   setActiveToplevel(toplevelId: number): void {
     if (toplevelId <= 0) return;
-    if (this.session.toplevelId !== toplevelId) this.releaseAll('toplevel-change');
+    if (this.session.toplevelId !== toplevelId && this.tracker.hasHeldInput()) this.releaseAll('toplevel-change');
     this.session.toplevelId = toplevelId;
     InputRouter.getInstance().setActiveToplevel(toplevelId);
     this.publishDiagnostics();
@@ -149,8 +149,7 @@ export class InputDispatcher {
     if (pointerActive) this.tracker.markPointer(source);
     // 已按下的指针必须保持最初归属。否则拖动越过 popup 边界会触发
     // toplevel 切换并提前释放按键，表现为 Wine 中断拖拽。
-    const state = this.tracker.snapshot();
-    this.resolveToplevel(x, y, state.heldButtons === 0);
+    this.resolveToplevel(x, y, !this.tracker.hasHeldButtons());
     InputRouter.getInstance().sendPointer(MouseAction.Move, x, y, 0, input);
     this.injectedEvents++;
     this.publishDiagnostics();
@@ -266,6 +265,7 @@ export class InputDispatcher {
   }
 
   private publishDiagnostics(): void {
+    if (this.diagnosticsListeners.size === 0) return;
     const diagnostics = this.getDiagnostics();
     this.diagnosticsListeners.forEach((listener: InputDiagnosticsListener): void => listener(diagnostics));
   }

@@ -151,6 +151,14 @@ export enum ControlBarDirection {
   AUTO_HIDE = 'auto_hide'
 }
 
+/** 宿主系统光标显示策略：默认始终显示，避免新用户困惑；进入游戏后可随时切换并持久化。 */
+export type HostCursorMode = 'auto' | 'show' | 'hide';
+
+export function normalizeHostCursorMode(value: string | undefined): HostCursorMode {
+  if (value === 'auto' || value === 'hide') return value;
+  return 'show';
+}
+
 /** Global Direct3D translation policy used by Explorer and app-card launches. */
 export enum D3DRendererPreference {
   DXVK = 'dxvk',
@@ -663,6 +671,7 @@ export interface GlobalSettings {
   controlBarPositionX: number;
   controlBarPositionY: number;
   virtualMouseConfig: VirtualMouseConfig;
+  hostCursorMode?: HostCursorMode;
   controlOpacity: number;
   gamepadDeadzone: number;
   /** Wine pad via Controller Hub (DInput/XInput + rumble) or keyboard/mouse emulation. */
@@ -1318,6 +1327,7 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     controlBarPositionX: 1,
     controlBarPositionY: 0,
     virtualMouseConfig: cloneVirtualMouseConfig(DEFAULT_VIRTUAL_MOUSE_CONFIG),
+    hostCursorMode: 'show',
     controlOpacity: 72,
     gamepadDeadzone: 18,
     controllerOutputMode: 'dinput',

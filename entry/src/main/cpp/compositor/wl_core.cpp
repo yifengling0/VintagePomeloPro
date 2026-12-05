@@ -18,6 +18,7 @@
 #include "compositor/frame/geometry.h"
 #include "compositor/frame/shm_frame_source.h"  // SHM 拷贝/缩放纯函数 (重构第 5A1 步迁出)
 #include "direct/direct_wine_surface_controller.h"
+#include "direct/direct_vulkan_desktop_compositor.h"
 #include "protocols/viewporter-server-protocol.h"
 #include "common/perf_utils.h"
 #include "common/frame_loop_diagnostics.h"
@@ -1179,6 +1180,7 @@ void WaylandServer::surface_commit(wl_client*, wl_resource* surfRes) {
 
     const size_t diagnosticCallbacks = loopDiagnostics ? sd->frameCallbacks.size() : 0;
     self->FinishCommit(sd, surfRes);
+    winehua::direct::NotifyDesktopCompositorActivity();
     if (loopDiagnostics) winehua::NoteProducerCommit(shmCommit, sd->isSubsurface, false,
         shmCommit && fi.stride > 0 && fi.bufH > 0 ? static_cast<uint64_t>(fi.stride)*fi.bufH : 0,
         winehua::PerfNowUs()-diagnosticStartedUs, diagnosticCallbacks);

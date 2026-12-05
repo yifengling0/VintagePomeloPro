@@ -29,6 +29,7 @@ import {
   DisplayMode,
   EngineState,
   GlobalSettings,
+  HostCursorMode,
   InputProfile,
   INPUT_TEMPLATES,
   InputTemplate,
@@ -42,7 +43,8 @@ import {
   box64PresetLabel,
   cloneVirtualMouseConfig,
   createDefaultGlobalSettings,
-  inputTemplateForProfileId
+  inputTemplateForProfileId,
+  normalizeHostCursorMode
 } from '../model/AppModels';
 import { ThemeSettingsService } from '../service/ThemeSettingsService';
 import { EngineStateListener, WineEngineService } from '../service/WineEngineService';
@@ -52,6 +54,8 @@ import { graphicsBackendLabel, graphicsProfileButton, normalizeGraphicsBackend, 
 import { GamepadManager } from '../service/GamepadManager';
 import { HostWindowTasks } from '../service/HostWindowTasks';
 import { SteamClientService } from '../service/SteamClientService';
+import { SteamClientPanel } from '../components/SteamClientPanel';
+import { WineEngineBlockingOverlay } from '../components/WineEngineBlockingOverlay';
 import { GamePresentationSettings } from '../components/GamePresentationSettings';
 import { GameModeSettings, normalizeGameModeSettings } from '../model/GameModeSettings';
 import { WineWindowManager } from '../service/WineWindowManager';
@@ -103,7 +107,7 @@ class FontImportFileAdapter implements FontImportFiles {
 
 const DOMAIN = 0x0000;
 
-type SettingsSection = 'display' | 'appearance' | 'input' | 'engine' | 'performance' | 'logs' | 'sync' | 'support' | 'about';
+type SettingsSection = 'display' | 'steam' | 'appearance' | 'input' | 'engine' | 'performance' | 'logs' | 'sync' | 'support' | 'about';
 
 interface SwitchRowOptions {
   title: string;
@@ -677,6 +681,7 @@ struct SystemSettingsPage {
       controlBarPositionX: controlBarPositionX,
       controlBarPositionY: controlBarPositionY,
       virtualMouseConfig: cloneVirtualMouseConfig(virtualMouseConfig),
+      hostCursorMode: normalizeHostCursorMode(this.settings.hostCursorMode),
       controlOpacity: opacity,
       gamepadDeadzone: deadzone,
       controllerOutputMode: this.settings.controllerOutputMode ?? 'dinput',
@@ -1474,6 +1479,7 @@ struct SystemSettingsPage {
     this.settings = defaults;
     GamepadManager.getInstance().setDeadzone(defaults.gamepadDeadzone);
     WineWindowManager.getInstance().setOutputScalePercent(defaults.outputScale);
+    WineWindowManager.getInstance().setHostCursorMode(normalizeHostCursorMode(defaults.hostCursorMode), false);
     ThemeSettingsService.getInstance().update(defaults);
     InputOverlayWindowCoordinator.getInstance().setOpacity(defaults.controlOpacity);
     InputOverlayWindowCoordinator.getInstance().setControlsVisible(defaults.showVirtualControls);
@@ -1500,6 +1506,15 @@ struct SystemSettingsPage {
     const next = JSON.parse(JSON.stringify(this.settings)) as GlobalSettings;
     next.consolePalette = value;
     this.settings = next;
+    void ThemeSettingsService.getInstance().update(this.settings);
+  }
+
+  private updateHostCursorMode(mode: HostCursorMode): void {
+    const normalized = normalizeHostCursorMode(mode);
+    const next = JSON.parse(JSON.stringify(this.settings)) as GlobalSettings;
+    next.hostCursorMode = normalized;
+    this.settings = next;
+    WineWindowManager.getInstance().setHostCursorMode(normalized, false);
     void ThemeSettingsService.getInstance().update(this.settings);
   }
 
@@ -1554,8 +1569,8 @@ struct SystemSettingsPage {
 
   private settingsSections(): SettingsSection[] {
     return DeviceCapabilityPolicy.supportsValueAddedFeatures() ?
-      ['display', 'appearance', 'sync', 'input', 'engine', 'performance', 'logs', 'support', 'about'] :
-      ['display', 'appearance', 'input', 'engine', 'performance', 'logs', 'about'];
+      ['display', 'steam', 'appearance', 'sync', 'input', 'engine', 'performance', 'logs', 'support', 'about'] :
+      ['display', 'steam', 'appearance', 'input', 'engine', 'performance', 'logs', 'about'];
   }
 
   private sectionIndex(section: SettingsSection): number {
@@ -1996,6 +2011,25 @@ struct SystemSettingsPage {
         SponsorshipSettings({ compact: this.breakpoint === 'xs' || this.breakpoint === 'sm', initiallyExpanded: this.openSupportOnEntry,
           surfaceColor: this.groupSurfaceColor(), cardBorderColor: this.groupBorderColor(),
           glass: this.settings.useGlassEffect, groupPadding: this.cardPadding() })
+      } else if (section === 'steam') {
+        Column({ space: 14 }) {
+          SettingsSectionTitle({ title: 'Steam 导入与设定' })
+          Text('通过 OHOS Wine 运行 Windows Steam。请选择含 steam.exe 的 Windows Steam ZIP 导入，导入过程会保留现有游戏库、账号配置和存档。')
+            .fontSize(12).lineHeight(18).fontColor(skinColor('text_secondary')).width('100%')
+          SteamClientPanel({
+            dark: this.usesDarkAppearance(),
+            showManagement: false,
+            onChanged: (): void => { void AppCatalogService.getInstance().scan(); }
+          })
+          Text('提示：若 Wine 环境尚未初始化，首次启动 Steam 会自动初始化 Wine（约 1~3 分钟），完成后后续启动将大幅加快。')
+            .fontSize(11).lineHeight(17).fontColor(skinColor('text_secondary')).width('100%')
+        }
+        .width('100%')
+        .padding(this.cardPadding())
+        .backgroundColor(this.groupSurfaceColor())
+        .backgroundBlurStyle(this.settings.useGlassEffect ? BlurStyle.COMPONENT_ULTRA_THICK : BlurStyle.NONE)
+        .border({ width: 1, color: this.groupBorderColor() })
+        .borderRadius(20)
       } else if (section === 'display') {
         Column({ space: 16 }) {
           this.SwitchRow({ title: 'Game 模式',
@@ -2257,6 +2291,39 @@ struct SystemSettingsPage {
             }
             .width('100%').padding(14).backgroundColor(skinColor('search_background')).borderRadius(14)
           }
+          Column({ space: 10 }) {
+            Text('系统光标').fontSize(14).fontWeight(FontWeight.Medium)
+              .fontColor(skinColor('text_primary')).width('100%')
+            Text('默认始终显示系统光标，避免首次使用困惑；进入游戏后也可在悬浮工具栏随时切换并自动保存。')
+              .fontSize(11).fontColor(skinColor('text_secondary')).width('100%')
+            Row({ space: 8 }) {
+              Button('始终显示').layoutWeight(1).height(42).borderRadius(12)
+                .fontSize(this.isNarrowPhone() ? 11 : 13)
+                .backgroundColor(normalizeHostCursorMode(this.settings.hostCursorMode) === 'show' ?
+                  skinColor('accent') : skinColor('card_background'))
+                .fontColor(normalizeHostCursorMode(this.settings.hostCursorMode) === 'show' ?
+                  '#FFFFFFFF' : skinColor('text_primary'))
+                .id('host-cursor-mode-show')
+                .onClick((): void => this.updateHostCursorMode('show'))
+              Button('自动').layoutWeight(1).height(42).borderRadius(12)
+                .fontSize(this.isNarrowPhone() ? 11 : 13)
+                .backgroundColor(normalizeHostCursorMode(this.settings.hostCursorMode) === 'auto' ?
+                  skinColor('accent') : skinColor('card_background'))
+                .fontColor(normalizeHostCursorMode(this.settings.hostCursorMode) === 'auto' ?
+                  '#FFFFFFFF' : skinColor('text_primary'))
+                .id('host-cursor-mode-auto')
+                .onClick((): void => this.updateHostCursorMode('auto'))
+              Button('窗口内隐藏').layoutWeight(1).height(42).borderRadius(12)
+                .fontSize(this.isNarrowPhone() ? 11 : 13)
+                .backgroundColor(normalizeHostCursorMode(this.settings.hostCursorMode) === 'hide' ?
+                  skinColor('accent') : skinColor('card_background'))
+                .fontColor(normalizeHostCursorMode(this.settings.hostCursorMode) === 'hide' ?
+                  '#FFFFFFFF' : skinColor('text_primary'))
+                .id('host-cursor-mode-hide')
+                .onClick((): void => this.updateHostCursorMode('hide'))
+            }.width('100%')
+          }
+          .width('100%').padding(14).backgroundColor(skinColor('search_background')).borderRadius(14)
           this.SwitchRow({
             title: '启用屏幕虚拟输入',
             description: '关闭后不显示虚拟按键、全屏鼠标和右上角控制栏；实体外设仍可使用',
@@ -2790,6 +2857,7 @@ struct SystemSettingsPage {
         .width('100%')
       }
       .width('100%').id('settings-section-display')
+      ListItem() { this.Content('steam') }.width('100%').id('settings-section-steam')
       ListItem() { this.Content('appearance') }.width('100%').id('settings-section-appearance')
       if (DeviceCapabilityPolicy.supportsValueAddedFeatures()) {
         ListItem() { this.Content('sync') }.width('100%').id('settings-section-sync')
@@ -2830,6 +2898,7 @@ struct SystemSettingsPage {
               Text('设置分类').fontSize(13).fontWeight(FontWeight.Medium)
                 .fontColor(skinColor('text_secondary')).width('100%').margin({ left: 8, bottom: 6 })
               this.SectionButton('显示模式', 'display', $r('sys.symbol.rectangle_grid_1x2'))
+              this.SectionButton('Steam 客户端', 'steam', $r('sys.symbol.archivebox'))
               this.SectionButton('外观', 'appearance', $r('sys.symbol.square_grid_2x2'))
               if (DeviceCapabilityPolicy.supportsValueAddedFeatures()) {
                 this.SectionButton('账号与同步', 'sync', $r('sys.symbol.arrow_counterclockwise'))
@@ -2954,6 +3023,9 @@ struct SystemSettingsPage {
       .width('100%').height('100%')
       .backgroundColor('#00FFFFFF')
 
+      if (!this.engineBusy) {
+        WineEngineBlockingOverlay({ launcher: true })
+      }
       if (this.engineBusy) {
         Stack() {
           Column()

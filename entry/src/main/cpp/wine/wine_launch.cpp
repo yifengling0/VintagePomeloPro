@@ -562,7 +562,7 @@ static bool LaunchPadMode(LaunchParams* p, int audioBootstrapFd) {
                 return true;
             }
             return false;
-        }, 120000);
+        }, 180000);
         if (!completed || dispatchFailed) {
             EmitLaunchState(p, dispatchFailed ? "state:failed:wineboot-dispatch" :
                                              "state:failed:wineboot-cap");
@@ -683,7 +683,7 @@ static bool LaunchPadMode(LaunchParams* p, int audioBootstrapFd) {
         // A cold shell may still be waiting for Wine services after wineboot
         // exits. Keep checking the real desktop surface until the bounded
         // startup deadline and let an explicit stop cancel the wait.
-        constexpr int desktopReadyTimeoutMs = 60000;
+        const int desktopReadyTimeoutMs = prefixReady ? 60000 : 80000;
         if (!WaitForLaunch(p, [ws]() { return ws->GetDesktopRootToplevelId() != 0 || winehua_x11_desktop_id() != 0; }, desktopReadyTimeoutMs)) {
             EmitLaunchState(p, "state:failed:explorer-root-timeout");
             return false;

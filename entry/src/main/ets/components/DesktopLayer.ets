@@ -566,12 +566,16 @@ export struct DesktopLayer {
       // 压成 0ms 脉冲)。右键不合成 touch 事件, 没有本处理器则完全丢失
       // (触屏长按合成右键不受影响)。
       .onHover((hovered: boolean): void => {
-        if (!hovered) testNapi.clearGuestCursorPosition(WineWindowManager.getInstance().getDesktopRootId());
+        if (!hovered) WineWindowManager.getInstance().notePointerHoverLeave(WineWindowManager.getInstance().getDesktopRootId());
       })
       .onMouse((ev: MouseEvent) => {
         // 悬浮窗态: 输入旁路 (物理鼠标同样不转发给 Wine)
         if (this.floating) return;
         if (!this.eventGate.shouldHandleMouse(ev.source, ev.sourceTool)) return;
+        if (ev.action === MouseAction.Move &&
+          !WineWindowManager.getInstance().isPointerWindowFocused(WineWindowManager.getInstance().getDesktopRootId())) {
+          return;
+        }
         this.noteHardwareActivity();
         try {
           // Physical mouse events are routed here exclusively. Touch-generated

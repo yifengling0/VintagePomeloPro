@@ -12,6 +12,7 @@
 #include "common/frame_loop_diagnostics.h"
 #include "proc/wine_process.h"
 #include "compositor/frame/debug_assert.h"
+#include "direct/direct_vulkan_desktop_compositor.h"
 #include "direct/direct_wine_surface_controller.h"
 #include "frame/surface_data.h"   // window registry probe (P0-1, 2026-09-17)
 #include "protocols/xdg-shell-server-protocol.h"
@@ -684,6 +685,11 @@ void WaylandServer::NotifyToplevelResize(uint32_t toplevelId, int32_t w, int32_t
         OH_LOG_INFO(LOG_APP, "[MW] NotifyToplevelResize id=%{public}u → %{public}dx%{public}d maximized=%{public}s",
                     toplevelId, w, h, maximized ? "yes" : "no");
     }
+}
+
+void WaylandServer::MarkDesktopRootDirtyLocked() {
+    desktopRootMgr_.MarkRootDirtyLocked();
+    winehua::direct::NotifyDesktopCompositorActivity();
 }
 // GetSurfaceForToplevel 转发已删 (重构第 6A 步): 调用方 (InputManager/
 // InputInjector) 经装配注入 ToplevelManager 引用直调 GetSurfaceForToplevel

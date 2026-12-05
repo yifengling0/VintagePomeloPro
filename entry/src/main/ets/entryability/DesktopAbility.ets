@@ -25,17 +25,20 @@ export default class DesktopAbility extends UIAbility {
   private stage: window.WindowStage | null = null;
   private mainWindow: window.Window | null = null;
   private foreground: boolean = false;
+  private windowActive: boolean = false;
+  private windowEventCallback: ((eventType: number) => void) | null = null;
   private windowSizeCallback: ((size: window.Size) => void) | null = null;
   private windowResizeGeneration: number = 0;
   private desktopOrientation: ScreenOrientationSetting = ScreenOrientationSetting.SENSOR_LANDSCAPE;
   private lastAppliedWindowMode: string = '';
   private fullscreenRequestPending: boolean = false;
   private vdStatusAttached: boolean = false;
+  private floatingBoundsApplied: boolean = false;
   private pcModeListener: () => void = () => {
     if (!this.mainWindow || !this.lastAppliedWindowMode) return;
     WineWindowManager.getInstance().refreshManagedDisplay();
     void this.applyDesktopWindowMode(this.mainWindow).then((): void => {
-      if (this.foreground) this.attachInputOverlay();
+      if (this.foreground && this.windowActive) this.attachInputOverlay();
     }).catch((error: Error) => {
       hilog.warn(DOMAIN, TAG, 'PC mode window update failed: %{public}s', JSON.stringify(error));
     });
@@ -117,6 +120,7 @@ export default class DesktopAbility extends UIAbility {
         const mw = windowStage.getMainWindowSync();
         if (mw) {
           this.mainWindow = mw;
+          this.observeDesktopWindowEvents(mw);
           WineImeCoordinator.getInstance().observeWindow(0, mw, true);
           if (this.foreground) WineImeCoordinator.getInstance().foreground(0, mw, true);
           testNapi.registerHostWindow(mw.getWindowProperties().id);
@@ -143,9 +147,13 @@ export default class DesktopAbility extends UIAbility {
           }
           mw.on('windowRectChange', () => {
             WineWindowManager.getInstance().refreshManagedDisplay();
-            InputOverlayWindowCoordinator.getInstance().syncBounds().catch(() => {});
+            if (this.foreground && this.windowActive) {
+              InputOverlayWindowCoordinator.getInstance().syncBounds().catch(() => {});
+            }
           });
-          this.attachInputOverlay();
+          if (this.foreground && this.windowActive) {
+            this.attachInputOverlay();
+          }
         }
       } catch (e) {
         hilog.error(DOMAIN, TAG, '[DWA] immersive ERR: %{public}s', JSON.stringify(e));
@@ -181,6 +189,11 @@ export default class DesktopAbility extends UIAbility {
           await this.requestImmersive(target);
         } else if (AppStorage.get<boolean>('vdImmersive')) {
           await WineWindowManager.getInstance().exitImmersiveFullscreen(target, true);
+          await this.ensurePcFloatingWindowConfigured(target);
+        } else if (!this.floatingBoundsApplied &&
+          typeof target.getWindowStatus === 'function' &&
+          target.getWindowStatus() === window.WindowStatusType.FLOATING) {
+          await this.ensurePcFloatingWindowConfigured(target);
         }
         hilog.info(DOMAIN, TAG, '[DWA] pc-virtual window mode=%{public}s', mode);
       } catch (e) {
@@ -226,18 +239,55 @@ export default class DesktopAbility extends UIAbility {
     }
   }
 
+  private observeDesktopWindowEvents(target: window.Window): void {
+    if (this.windowEventCallback) return;
+    this.windowEventCallback = (eventType: number): void => {
+      if (eventType === window.WindowEventType.WINDOW_ACTIVE) {
+        this.windowActive = true;
+        hilog.info(DOMAIN, TAG, '[DWA] windowEvent WINDOW_ACTIVE tl=%{public}d', this.toplevelId);
+        WineWindowManager.getInstance().noteDesktopWindowFocus(true);
+        if (this.foreground) {
+          const rootId = WineWindowManager.getInstance().getDesktopRootId();
+          if (rootId > 0) {
+            try { testNapi.setToplevelVisible(rootId, true); } catch (_) {}
+          }
+          this.attachInputOverlay();
+        }
+      } else if (eventType === window.WindowEventType.WINDOW_INACTIVE ||
+        eventType === window.WindowEventType.WINDOW_HIDDEN) {
+        this.windowActive = false;
+        hilog.info(DOMAIN, TAG, '[DWA] windowEvent %{public}s tl=%{public}d -> release pointer & overlay',
+          eventType === window.WindowEventType.WINDOW_INACTIVE ? 'WINDOW_INACTIVE' : 'WINDOW_HIDDEN',
+          this.toplevelId);
+        WineWindowManager.getInstance().noteDesktopWindowFocus(false);
+        GamepadManager.getInstance().releaseAll();
+        InputDispatcher.getInstance().releaseAll('desktop-inactive');
+        InputRouter.getInstance().releaseAllKeys();
+        if (!WineWindowManager.getInstance().isHostCursorMenuOpen()) {
+          InputOverlayWindowCoordinator.getInstance().setVisible(false).catch(() => {});
+        }
+      }
+    };
+    try {
+      target.on('windowEvent', this.windowEventCallback);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, '[DWA] observe windowEvent failed: %{public}s', JSON.stringify(e));
+    }
+  }
+
   onForeground(): void {
     AppReviewService.foreground(this.context);
     X11ClipboardService.foreground(this.context);
     this.foreground = true;
+    this.windowActive = true;
     if (this.mainWindow) WineImeCoordinator.getInstance().foreground(0, this.mainWindow, true);
     DeviceCapabilityPolicy.refreshPcMode(this.context);
     if (this.mainWindow) WineWindowManager.getInstance().setWineDisplayWindow(this.mainWindow);
     hilog.info(DOMAIN, TAG, '[DWA] onForeground tl=%{public}d', this.toplevelId);
-    WineWindowManager.getInstance().markDesktopAbilityForeground(this.toplevelId);
-    InputRouter.getInstance().setActiveToplevel(WineWindowManager.getInstance().getDesktopRootId());
+    const rootId = this.toplevelId || WineWindowManager.getInstance().getDesktopRootId();
+    WineWindowManager.getInstance().markDesktopAbilityForeground(rootId);
+    InputRouter.getInstance().setActiveToplevel(rootId);
     // 虚拟桌面宿主进后台后 surface 不可呈现, 才暂停 GPU; 回前台再画。
-    const rootId = WineWindowManager.getInstance().getDesktopRootId();
     if (rootId > 0) {
       try { testNapi.setToplevelVisible(rootId, true); } catch (_) {}
       try { testNapi.setRendererPaused(rootId, false); } catch (_) {}
@@ -264,7 +314,7 @@ export default class DesktopAbility extends UIAbility {
     AppStorage.setOrCreate('desktopWindowMode', currentMode);
     if (this.requestedWindowMode() !== this.lastAppliedWindowMode && this.mainWindow) {
       this.applyDesktopWindowMode(this.mainWindow).then((): void => {
-        if (this.foreground) this.attachInputOverlay();
+        if (this.foreground && this.windowActive) this.attachInputOverlay();
       }).catch((error: Error) => {
         hilog.warn(DOMAIN, TAG, '[DWA] re-apply window mode failed: %{public}s', JSON.stringify(error));
       });
@@ -272,13 +322,16 @@ export default class DesktopAbility extends UIAbility {
     if (this.mainWindow) {
       this.applyKeepScreenOn(this.mainWindow);
     }
-    this.attachInputOverlay();
+    if (this.foreground && this.windowActive) {
+      this.attachInputOverlay();
+    }
   }
 
   onBackground(): void {
     AppReviewService.background(this.context);
     X11ClipboardService.background(this.context);
     this.foreground = false;
+    this.windowActive = false;
     WineImeCoordinator.getInstance().background(this.mainWindow);
     hilog.info(DOMAIN, TAG, '[DWA] onBackground tl=%{public}d', this.toplevelId);
     WineWindowManager.getInstance().markDesktopAbilityBackground(this.toplevelId);
@@ -305,8 +358,13 @@ export default class DesktopAbility extends UIAbility {
       if (this.mainWindow && this.windowSizeCallback) {
         this.mainWindow.off('windowSizeChange', this.windowSizeCallback);
       }
+      if (this.mainWindow && this.windowEventCallback) {
+        try { this.mainWindow.off('windowEvent', this.windowEventCallback); } catch (_) {}
+      }
       this.windowResizeGeneration++;
       this.windowSizeCallback = null;
+      this.windowEventCallback = null;
+      this.floatingBoundsApplied = false;
       GamepadManager.getInstance().releaseAll();
       InputDispatcher.getInstance().releaseAll('desktop-destroy');
       InputRouter.getInstance().releaseAllKeys();
@@ -339,7 +397,7 @@ export default class DesktopAbility extends UIAbility {
         try { target.setTitleAndDockHoverShown(false, false).catch(() => {}); } catch (_) {}
       }
       AppStorage.setOrCreate('vdImmersive', fullscreen);
-      if (this.foreground) {
+      if (this.foreground && this.windowActive) {
         InputOverlayWindowCoordinator.getInstance().syncBounds().catch(() => {});
       }
       hilog.info(DOMAIN, TAG, '[DWA] windowStatusChange status=%{public}d immersive=%{public}s',
@@ -382,9 +440,17 @@ export default class DesktopAbility extends UIAbility {
     AppStorage.setOrCreate('vdRestoring', true);
     try {
       await WineWindowManager.getInstance().exitImmersiveFullscreen(target, true);
+      if (!this.floatingBoundsApplied) {
+        await this.ensurePcFloatingWindowConfigured(target);
+      }
     } finally {
       AppStorage.setOrCreate('vdRestoring', false);
     }
+  }
+
+  private async ensurePcFloatingWindowConfigured(target: window.Window): Promise<void> {
+    this.floatingBoundsApplied = true;
+    await WineWindowManager.getInstance().applyProportionalFloatingBounds(target);
   }
 
   /** 桌面打开期间按设置保持屏幕常亮，避免游玩中自动锁屏。 */

@@ -307,7 +307,7 @@ private:
     ToplevelManager toplevelMgr_;
     uint32_t gamePresentationTarget_ = 0; // guarded by toplevelMgr_
 
-    void MarkDesktopRootDirtyLocked() { desktopRootMgr_.MarkRootDirtyLocked(); }
+    void MarkDesktopRootDirtyLocked();
 
     // 按层承载方标脏 (调用方须已持有 toplevelMgr 锁): DesktopLayer 层合成在
     // root 帧 → 标 root; InlineClient 层合成在父窗口帧 → 标该窗口。

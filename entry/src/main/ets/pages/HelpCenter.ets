@@ -70,8 +70,13 @@ struct HelpCenter {
   private readonly topics: HelpTopic[] = [
     {
       id: 'getting-started', category: 'start', icon: $r('sys.symbol.info_circle'),
-      title: '开始使用 Wine 应用库', description: '了解内建工具、Windows 程序和运行状态。',
-      details: '首页不会自动启动 Wine。点击需要 Wine 的卡片后才会准备运行环境；再次点击运行中的卡片可恢复现有会话。'
+      title: '开始使用 Wine 应用库', description: '了解经典界面、虚拟桌面、Deck 模式和运行状态。',
+      details: '安装后默认进入经典界面并启用虚拟桌面模式，首页不会自动启动 Wine。点击需要 Wine 的卡片后才会准备运行环境；再次点击运行中的卡片可恢复现有会话，也可在右上角随时切换 Deck 掌机模式。'
+    },
+    {
+      id: 'steam-import', category: 'start', icon: $r('sys.symbol.archivebox'),
+      title: '导入与启动 Windows Steam', description: '在系统设置的「Steam 客户端」中导入 Windows Steam ZIP。',
+      details: '准备好包含 steam.exe 的 Windows Steam ZIP 后，在「系统设置 → Steam 客户端」或新手指引中导入。如果此前未初始化过 Wine，首次启动 Steam 会先完成 Wine 初始化（约 1~3 分钟），期间可耐心等待或在等待时间较长时前往桌面查看进度。'
     },
     {
       id: 'download-library', category: 'library', icon: $r('sys.symbol.folder'),
@@ -340,6 +345,13 @@ struct HelpCenter {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
+              Button('新手指引').height(40).borderRadius(14).fontSize(13)
+                .backgroundColor(skinColor('search_background')).fontColor(skinColor('text_primary'))
+                .onClick((): void => {
+                  AppStorage.setOrCreate('vpp.onboarding.openRequest', Date.now());
+                  router.back();
+                })
+                .id('help-open-onboarding')
               Button('系统设置').height(40).borderRadius(14).fontSize(13)
                 .backgroundColor(skinColor('selected_background')).fontColor(skinColor('accent'))
                 .onClick((): void => { router.pushUrl({ url: 'pages/SystemSettings' }); })

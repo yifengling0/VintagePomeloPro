@@ -11,6 +11,10 @@ export struct DeckLaunchScreen {
   @Prop hint: string = '';
   @Prop animate: boolean = false;
   @Prop origin: DeckCoverBounds | undefined = undefined;
+  @Prop primaryActionLabel: string = '';
+  onPrimaryAction: (() => void) | undefined = undefined;
+  @Prop secondaryActionLabel: string = '';
+  onSecondaryAction: (() => void) | undefined = undefined;
   @StorageLink('hmosdeck.motion') @Watch('motionChanged') private motion: boolean = true;
   @State private entered: boolean = false;
   @State private artworkFailed: boolean = false;
@@ -104,8 +108,24 @@ export struct DeckLaunchScreen {
               .id('deck-launch-status')
           }.justifyContent(FlexAlign.Center)
           if (this.hint) {
-            Text(this.hint).fontSize(13).fontColor('#AEBBC9').textAlign(TextAlign.Center)
+            Text(this.hint).fontSize(13).lineHeight(19).fontColor('#AEBBC9').textAlign(TextAlign.Center)
               .width('100%').id('deck-launch-hint')
+          }
+          if (this.primaryActionLabel || this.secondaryActionLabel) {
+            Row({ space: 10 }) {
+              if (this.primaryActionLabel && this.onPrimaryAction) {
+                Button(this.primaryActionLabel).height(38).borderRadius(12).fontSize(13).fontWeight(FontWeight.Medium)
+                  .padding({ left: 16, right: 16 }).backgroundColor('#1A9FFF').fontColor('#03111F')
+                  .onClick((): void => { this.onPrimaryAction?.(); })
+                  .id('deck-launch-primary-action')
+              }
+              if (this.secondaryActionLabel && this.onSecondaryAction) {
+                Button(this.secondaryActionLabel).height(38).borderRadius(12).fontSize(13)
+                  .padding({ left: 16, right: 16 }).backgroundColor('#24303F').fontColor('#D8E2EC')
+                  .onClick((): void => { this.onSecondaryAction?.(); })
+                  .id('deck-launch-secondary-action')
+              }
+            }.justifyContent(FlexAlign.Center).padding({ top: 4 })
           }
         }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
           .borderRadius(16).backgroundColor('#CC121417').border({ width: 1, color: '#293746' }).zIndex(1)

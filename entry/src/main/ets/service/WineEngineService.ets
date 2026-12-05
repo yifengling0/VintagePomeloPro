@@ -63,6 +63,7 @@ const PREFIX_SYSTEM_REG = FILES_BASE + '/.wine/system.reg';
 // callers/events never renew these deadlines. Native state is polled as a
 // level signal, so a missed callback cannot leave the UI waiting forever.
 const ENGINE_STARTUP_TOTAL_MS = 210000;
+const ENGINE_STARTUP_COLD_TOTAL_MS = 390000;
 const ENGINE_STARTUP_POLL_MS = 250;
 interface WineStartupSnapshot { generation: number; active: boolean; state: string; phase: string; }
 // 对齐 native drain 上限 (约 30s) + tsfn 余量。NCP 退出靠 appspawn 回调,
@@ -683,6 +684,7 @@ export class WineEngineService {
   private requestedSessionKey: string = '';
   private nativeStopPromise: Promise<void> | null = null;
   private runtimeInstallPromise: Promise<boolean> | null = null;
+  private currentLaunchIsCold: boolean = false;
   // Want 自动化 (winehua.autoStart / winehua.program): 挂在本服务, 不引入 WineEnvService
   autoStartPending: boolean = false;
   private autoProgram: string = '';
@@ -803,6 +805,21 @@ export class WineEngineService {
     return this.state === EngineState.READY;
   }
 
+  /** 判断当前是否需要首次冷初始化（解压运行组件或首次 wineboot --init）。 */
+  isColdInitializationRequired(): boolean {
+    try {
+      if (this.getMissingRuntimePaths().length > 0) return true;
+      if (this.context && !this.runtimeVersionMatches(this.getBundledRuntimeVersion())) return true;
+      return !(testNapi.checkWinePrefix() as boolean);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  isCurrentStartupCold(): boolean {
+    return this.currentLaunchIsCold;
+  }
+
   /** Native runWineProgram compatibility: expose the applied product backend
    * without duplicating the backend-selection policy in smoke/UI callers. */
   getD3dBackend(): string {
@@ -886,6 +903,7 @@ export class WineEngineService {
     this.activeWineLanguage = requestedWineLanguage;
     this.homeDirectory = homeDirectory;
     this.requestedSessionKey = sessionKey;
+    this.currentLaunchIsCold = requestedPrefixMode === 'clean' || this.isColdInitializationRequired();
     const generation = ++this.startupGeneration;
     this.nativeGeneration = 0;
     this.setState(EngineState.PREPARING, '正在准备 Wine 引擎');
@@ -1528,11 +1546,15 @@ export class WineEngineService {
         }
         if (snapshot.phase && snapshot.phase !== this.enginePhase) this.handleEnginePhase(snapshot.phase);
       }
-      const phaseLimit = (this.enginePhase === 'runtime' || this.enginePhase === 'x11') ? 120000 :
-        (this.enginePhase === 'wineboot' ? 125000 : (this.enginePhase === 'explorer' ? 65000 : 45000));
-      if (this.getPreparationElapsedMs() >= ENGINE_STARTUP_TOTAL_MS || this.getPhaseElapsedMs() >= phaseLimit) {
-        hilog.error(DOMAIN, TAG, 'startup timeout stage=%{public}s totalMs=%{public}d phaseMs=%{public}d',
-          this.enginePhase, this.getPreparationElapsedMs(), this.getPhaseElapsedMs());
+      const cold = this.currentLaunchIsCold;
+      const phaseLimit = (this.enginePhase === 'runtime' || this.enginePhase === 'x11') ?
+        (cold ? 150000 : 120000) :
+        (this.enginePhase === 'wineboot' ? (cold ? 185000 : 125000) :
+          (this.enginePhase === 'explorer' ? (cold ? 90000 : 65000) : 45000));
+      const totalLimit = cold ? ENGINE_STARTUP_COLD_TOTAL_MS : ENGINE_STARTUP_TOTAL_MS;
+      if (this.getPreparationElapsedMs() >= totalLimit || this.getPhaseElapsedMs() >= phaseLimit) {
+        hilog.error(DOMAIN, TAG, 'startup timeout stage=%{public}s cold=%{public}s totalMs=%{public}d phaseMs=%{public}d',
+          this.enginePhase, cold ? 'true' : 'false', this.getPreparationElapsedMs(), this.getPhaseElapsedMs());
         this.failStartup(generation, 'Wine 启动超时（' + this.getPhaseText() + '），已中止，可重新启动');
       }
     } catch (_) {

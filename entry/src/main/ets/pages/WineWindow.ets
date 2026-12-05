@@ -379,11 +379,14 @@ struct WineWindow {
 
     // -- 鼠标事件 --
     .onHover((hovered: boolean): void => {
-      if (!hovered) testNapi.clearGuestCursorPosition(this.toplevelId);
+      if (!hovered) WineWindowManager.getInstance().notePointerHoverLeave(this.toplevelId);
     })
     .onMouse((event: MouseEvent) => {
       if (event.action === MouseAction.Press) HostWindowTasks.getInstance().noteInteraction(this.toplevelId);
       if (this.toplevelId <= 0) return;
+      if (event.action === MouseAction.Move && !WineWindowManager.getInstance().isPointerWindowFocused(this.toplevelId)) {
+        return;
+      }
       // Wine 发起 xdg_toplevel.move → 下一个 MOVE 时调用 OHOS 原生 startMoving()
       // 必须优先于手势守卫: 守卫本意是拦"手指触摸的合成 mouse Move",
       // 若在守卫前不处理, 窗口移动请求的 Move 也被吞, moveGrabPending 悬挂

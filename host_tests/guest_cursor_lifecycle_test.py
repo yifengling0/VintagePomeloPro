@@ -21,9 +21,6 @@ struct wl_resource { wl_client* client; void* data; };
 struct SurfaceData { CursorImage cursorImage; };
 void* wl_resource_get_user_data(wl_resource* resource) { return resource->data; }
 wl_client* wl_resource_get_client(wl_resource* resource) { return resource->client; }
-void wl_client_get_credentials(wl_client*, pid_t*, void*, void*) {}
-struct WineProcessEntry { bool desktopShell = false; };
-bool QueryProcessSnapshot(pid_t, WineProcessEntry*) { return false; }
 struct PointerExtras {
     static PointerExtras* GetInstance() { static PointerExtras value; return &value; }
     void RefreshHostCursorLock() {}

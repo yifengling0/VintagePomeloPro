@@ -4,10 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require(process.argv[2] || 'typescript');
-const state = {installed: false, importing: false, running: false, result: {}, failure: false};
-const calls = [], readiness = [];
+const state = {installed: false, importing: false, running: false, result: {}, failure: false, coldWine: false};
+const calls = [], readiness = [], feedbackLog = [], actionLog = [];
+let desktopResumes = 0;
 let returns = 0;
 let gate = null;
+let waitGate = null;
 let navigation = 1;
 let windowKey = '';
 let activeKeys = [];
@@ -20,7 +22,18 @@ const windows = {isInstalled: () => state.installed, isImporting: () => state.im
     executable: '/download/Steam/steam.exe', workingDirectory: '/download/Steam'}})};
 const deps = {
   './DeckLaunchFeedbackService': {DeckLaunchFeedbackService: singleton({
-    begin: () => 1, update() {}, finish() {}
+    begin: payload => { feedbackLog.push(['begin', payload]); return 1; },
+    update: (ticket, message, hint) => { feedbackLog.push(['update', ticket, message, hint]); },
+    setActions: (ticket, pLabel, pFn, sLabel, sFn) => { actionLog.push({ticket, pLabel, pFn, sLabel, sFn}); },
+    finish: ticket => { feedbackLog.push(['finish', ticket]); }
+  })},
+  './WineEngineService': {WineEngineService: singleton({
+    isColdInitializationRequired: () => state.coldWine
+  })},
+  './WineWindowManager': {WineWindowManager: singleton({
+    isDesktopMode: true,
+    getDesktopRootId: () => 7,
+    resumeDesktopHost: async () => { ++desktopResumes; }
   })},
   '../steam/SteamLocalService': {SteamLocalService: singleton(windows)},
   './AppCatalogService': {AppCatalogService: singleton({getWineHomeDirectory: () => '/download'})},
@@ -38,8 +51,10 @@ const deps = {
   './AppSessionService': {AppSessionService: singleton({steamClientWindowKey: () => windowKey, async launch(app, settings, root) {
     calls.push([app, settings, root]); if (gate) await gate;
     if (state.failure) throw Error('wine failure'); return state.result;
-  }, async waitForSteamClientWindow(app, result, navigation) {
-    readiness.push([app, result, navigation]);
+  }, async waitForSteamClientWindow(app, result, navigation, pending, existing, onStatus, options) {
+    readiness.push([app, result, navigation, options]);
+    if (waitGate) await waitGate(options);
+    if (options && options.isCancelled && options.isCancelled()) return null;
     if (state.readyFailure) throw Error('client window missing');
   }})}
 };
@@ -109,5 +124,39 @@ const service = new out.SteamClientService();
   await assert.rejects(service.open(), /client window missing/);
   assert.equal(returns, previous + 1, 'A PID without a ready client returns to launcher and reports failure');
   state.readyFailure = false; await service.open();
-  console.log('Windows Steam owner: empty/importing/stale install, navigation, original descriptor, warm session, concurrent starts and failure retry PASS');
+  // Cold Wine initialization advertises cold-start expectation and passes coldWineInit to window waiter.
+  state.coldWine = true;
+  feedbackLog.length = 0;
+  actionLog.length = 0;
+  await service.open();
+  assert.ok(feedbackLog[0][1].message.includes('初始化 Wine'), 'Cold Wine startup explains initialization upfront');
+  assert.ok(feedbackLog[0][1].hint.includes('1~3 分钟'), 'Cold Wine startup sets realistic time expectation');
+  assert.equal(readiness.at(-1)[3].coldWineInit, true, 'Cold Wine status is forwarded to Steam window waiter');
+  // Long-wait hint attaches desktop jump + background actions; clicking jump-to-desktop exits cleanly without error.
+  const returnsBefore = returns;
+  waitGate = async options => {
+    options.onHint('已延长等待');
+    assert.equal(actionLog.length, 1);
+    assert.equal(actionLog[0].pLabel, '前往桌面查看');
+    assert.equal(actionLog[0].sLabel, '后台继续');
+    actionLog[0].pFn();
+  };
+  await service.open();
+  waitGate = null;
+  assert.equal(desktopResumes, 1, 'Clicking 前往桌面查看 raises Wine desktop host');
+  assert.equal(returns, returnsBefore, 'User-initiated desktop handoff never pulls launcher back');
+  state.coldWine = false;
+  // First-launch defaults: Classic UI + Virtual Desktop on PC/2in1.
+  const dmOut = {};
+  const dmFile = path.resolve(__dirname, '../entry/src/main/ets/service/DesktopModeService.ets');
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(dmFile, 'utf8'), {
+    compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021}
+  }).outputText, {exports: dmOut, require(name) {
+    if (name === '@kit.ArkData') return {preferences: {}};
+    if (name === '@kit.AbilityKit') return {common: {}};
+    if (name === '@kit.PerformanceAnalysisKit') return {hilog: {info() {}, error() {}}};
+    throw Error(name);
+  }});
+  assert.equal(dmOut.DesktopModeService.getInstance().mode, dmOut.MODE_VIRTUAL, 'PC/2in1 defaults to virtual desktop mode');
+  console.log('Windows Steam owner: empty/importing/stale install, navigation, original descriptor, warm session, concurrent starts, cold Wine handoff, PC virtual default and failure retry PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});

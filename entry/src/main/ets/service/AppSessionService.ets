@@ -75,6 +75,17 @@ export interface RunningAppSnapshot {
   startingSteamIds: string[];
 }
 
+export interface SteamWindowWaitOptions {
+  coldWineInit?: boolean;
+  baseTimeoutMs?: number;
+  aliveTimeoutMs?: number;
+  maxTimeoutMs?: number;
+  webHelperExtensionMs?: number;
+  windowStabilizeExtensionMs?: number;
+  isCancelled?: () => boolean;
+  onHint?: (hint: string) => void;
+}
+
 export class AppSessionService {
   private static instance: AppSessionService | null = null;
   private context: common.UIAbilityContext | null = null;
@@ -525,21 +536,33 @@ export class AppSessionService {
 
   async waitForSteamClientWindow(app: AppDescriptor, launched: RuntimeSession,
     navigation: number, pendingGame?: RuntimeSession, existingWindowKeys?: Set<string>,
-    onStatus?: (message: string) => void): Promise<RuntimeSession | null> {
-    // On translated ARM64 cold starts, CEF can create its first real window
-    // after 45 seconds. Keep the launch feedback alive through that startup
-    // rather than reporting failure immediately before the window arrives.
-    const deadline = Date.now() + 90000;
+    onStatus?: (message: string) => void, options?: SteamWindowWaitOptions): Promise<RuntimeSession | null> {
+    // On translated ARM64 cold starts (especially right after a fresh Wine
+    // prefix initialization), Steam bootstrap + CEF can easily exceed 90s.
+    // Keep the wait bounded, extend while Steam/WebHelper is actively running,
+    // and let the user cancel/jump to desktop cleanly if desired.
+    const coldWineInit = options?.coldWineInit === true;
+    const startMs = Date.now();
+    const baseTimeoutMs = options?.baseTimeoutMs ?? (coldWineInit ? 150000 : 90000);
+    const aliveTimeoutMs = options?.aliveTimeoutMs ?? (coldWineInit ? 240000 : 150000);
+    const maxTimeoutMs = options?.maxTimeoutMs ?? (coldWineInit ? 300000 : 210000);
+    const webHelperExtensionMs = options?.webHelperExtensionMs ?? 90000;
+    const windowStabilizeExtensionMs = options?.windowStabilizeExtensionMs ?? 15000;
+    let deadline = startMs + baseTimeoutMs;
     const tasks = HostWindowTasks.getInstance();
     const steam = SteamLocalService.getInstance();
     let webHelperSeen = false;
+    let steamProcessAlive = false;
+    let extendedForAlive = false;
     let windowKey = '';
     let windowSeenAt = 0;
     while (Date.now() < deadline) {
+      if (options?.isCancelled?.()) return null;
       if (pendingGame && (this.pendingSteamGames.get(pendingGame.appId) !== pendingGame ||
         tasks.navigationSerial() !== navigation)) return null;
       let ready: RuntimeSession | null = null;
       let currentWindowKey = '';
+      let hasClients = false;
       const state = WineEngineService.getInstance().getState();
       if (state === EngineState.ERROR || state === EngineState.STOPPED) {
         throw new Error('Windows 会话已停止，Steam 未能启动，请重试');
@@ -555,10 +578,16 @@ export class AppSessionService {
           // CEF owns the actual client windows and has its own native process
           // session. It is a window owner, not a replacement Steam client/game.
           const owners = steam.processesFor(app, processes, true);
-          if (!webHelperSeen && owners.length > clients.length) {
+          hasClients = clients.length > 0;
+          const hasWebHelper = owners.length > clients.length;
+          steamProcessAlive = hasClients || hasWebHelper;
+          if (!webHelperSeen && hasWebHelper) {
             webHelperSeen = true;
-            hilog.info(DOMAIN, '[SESS]', 'Steam WebHelper observed after dispatch ms=%{public}d',
-              Date.now() - launched.startedAt);
+            const now = Date.now();
+            const extended = Math.min(startMs + maxTimeoutMs, Math.max(deadline, now + webHelperExtensionMs));
+            if (extended > deadline) deadline = extended;
+            hilog.info(DOMAIN, '[SESS]', 'Steam WebHelper observed after dispatch ms=%{public}d remainingMs=%{public}d',
+              now - launched.startedAt, deadline - now);
           }
           const window = tasks.snapshot().find((task): boolean => !task.minimized &&
             task.toplevelId > 0 && !existingWindowKeys?.has(task.key) && owners.some((process: NativeProcessInfo): boolean =>
@@ -589,6 +618,10 @@ export class AppSessionService {
         windowKey = currentWindowKey;
         windowSeenAt = Date.now();
       }
+      if (windowKey) {
+        const stabilizeDeadline = Math.min(startMs + maxTimeoutMs, Date.now() + windowStabilizeExtensionMs);
+        if (stabilizeDeadline > deadline) deadline = stabilizeDeadline;
+      }
       if (ready) {
         hilog.info(DOMAIN, '[SESS]', 'Steam window observed after dispatch ms=%{public}d',
           Date.now() - launched.startedAt);
@@ -598,9 +631,21 @@ export class AppSessionService {
         if (!pendingGame) ready.automaticForeground = true;
         return ready;
       }
+      const now = Date.now();
+      if (steamProcessAlive && !extendedForAlive && now + 10000 >= deadline && deadline < startMs + aliveTimeoutMs) {
+        extendedForAlive = true;
+        deadline = Math.min(startMs + maxTimeoutMs, Math.max(deadline, startMs + aliveTimeoutMs));
+        options?.onHint?.('Steam 仍在后台加载或检查更新，已自动延长等待时间；你也可以前往桌面查看进度。');
+      }
+      const waitSec = Math.floor((now - startMs) / 1000);
       onStatus?.(windowKey ? '正在确认 Steam 窗口…' : webHelperSeen ?
-        'Steam 界面正在加载，请稍候…' : '正在等待 Steam 客户端窗口…');
+        (waitSec >= 20 ? 'Steam 界面正在加载（已 ' + waitSec + ' 秒），请稍候…' : 'Steam 界面正在加载，请稍候…') :
+        (hasClients && waitSec >= 20 ? 'Steam 正在初始化或检查更新（已 ' + waitSec + ' 秒）…' : '正在等待 Steam 客户端窗口…'));
       await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 250); });
+    }
+    if (options?.isCancelled?.()) return null;
+    if (steamProcessAlive) {
+      throw new Error('等待 Steam 窗口超时（Steam 仍在后台运行，可切到 Wine 桌面查看更新或登录弹窗，或检查网络后再试）。');
     }
     throw new Error('等待 Steam 窗口超时。请检查网络或代理设置，切换到稳定的网络后再试。');
   }
