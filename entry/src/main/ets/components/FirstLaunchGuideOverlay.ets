@@ -142,7 +142,7 @@ export struct FirstLaunchGuideOverlay {
               this.ActionCard(
                 '导入 Windows Steam',
                 this.steamInstalled ? '已导入' : '推荐',
-                '选择含 steam.exe 的 Windows Steam ZIP 导入并设定，自动保留游戏库与存档，经典界面和 Deck 模式共用。',
+                '导入旧柚 Pro 定制版 Windows Steam 离线包，自动保留游戏库与存档，经典界面和 Deck 模式共用。',
                 this.steamInstalled ? '管理 / 启动' : '去导入设定',
                 $r('sys.symbol.archivebox'),
                 false,

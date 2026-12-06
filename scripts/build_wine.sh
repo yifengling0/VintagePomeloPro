@@ -380,6 +380,7 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0099-mshtml-load-gecko-from-priva
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0100-win32u-map-simulated-fullscreen-cursor-clip.patch" "Map simulated fullscreen cursor clipping in the client DPI space"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0101-wayland-keep-physical-pointer-enter-coordinates.patch" "Preserve physical coordinates when calibrating the Wayland pointer"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0102-ntdll-direct-arm64ec-steam-overlay.patch" "Use the compatible Steam overlay load order for Direct ARM64X DXVK"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0103-win32u-align-desktop-cursor-clip.patch" "Align compositor desktop cursor clipping with raw pixels"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

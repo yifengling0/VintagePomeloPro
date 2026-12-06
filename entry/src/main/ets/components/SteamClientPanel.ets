@@ -102,8 +102,11 @@ export struct SteamClientPanel {
           Text(this.launchFeedback.hint ?? '').fontSize(12).fontColor(this.secondary()).width('100%')
         }
       }
-      Text(this.installed ? 'Windows 版已导入' : '导入原来的 Windows Steam ZIP，通过 Wine 运行。')
-        .fontSize(12).fontColor(this.secondary()).width('100%')
+      if (this.installed) {
+        Text('Windows 版已导入').fontSize(12).fontColor(this.secondary()).width('100%')
+      }
+      Text('请使用旧柚 Pro 定制版 Steam 离线包（ZIP）。可前往项目的 GitHub 发布页或联系服务群获取。')
+        .fontSize(12).lineHeight(18).fontColor(this.secondary()).width('100%')
       Button(this.installed ? '更新 Windows Steam ZIP' : '导入 Windows Steam ZIP')
         .width('100%').height(40).borderRadius(10)
         .backgroundColor(this.buttonBackground()).fontColor(this.foreground()).enabled(!this.busy && !this.launching && !this.scanning)

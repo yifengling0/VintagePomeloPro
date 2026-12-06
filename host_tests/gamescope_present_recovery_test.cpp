@@ -106,6 +106,8 @@ static void TestHandoff(bool direct, Fault fault) {
 }
 
 static bool SameGpuDesktopScene(int a, int b) { return a == b; }
+static void WaitForDesktopCompositorActivity(uint64_t, std::chrono::milliseconds) {}
+
 static void TestStaticRetry() {
     bool gamescopeResetHistory_ = false;
     int scene_ = 1, submissions = 0;
@@ -113,6 +115,7 @@ static void TestStaticRetry() {
         const bool fresh = false, repaint = false, policyChanged = false;
         const int width = 900, height = 600, gamescopeWidth_ = 900, gamescopeHeight_ = 600;
         const uint64_t gamescopeNextTickNs_ = 0, nowNs = 1;
+        const uint64_t activityBefore = 0;
 #include "skip_idle.inc"
         scene_ = next;
         ++submissions;

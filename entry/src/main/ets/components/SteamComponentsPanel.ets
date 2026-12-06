@@ -98,7 +98,7 @@ export struct SteamComponentsPanel {
               .id('steam-components-cold-wine-banner')
             }
             SteamClientPanel({ dark: true, showManagement: false })
-            Text('请选择包含 steam.exe 的 Windows Steam ZIP。旧版 Linux Steam／GNU Proton 组件包不适用于此版本。导入会保留现有游戏库、账号配置和存档。')
+            Text('旧版 Linux Steam／GNU Proton 组件包不适用于此版本。导入会保留现有游戏库、账号配置和存档。')
               .fontSize(12).fontColor('#9AA3AF').width('100%').id('steam-components-format')
           }.width('100%').alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: 680 })
         }.layoutWeight(1).width('100%').scrollBar(BarState.Auto)

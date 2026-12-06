@@ -75,8 +75,8 @@ struct HelpCenter {
     },
     {
       id: 'steam-import', category: 'start', icon: $r('sys.symbol.archivebox'),
-      title: '导入与启动 Windows Steam', description: '在系统设置的「Steam 客户端」中导入 Windows Steam ZIP。',
-      details: '准备好包含 steam.exe 的 Windows Steam ZIP 后，在「系统设置 → Steam 客户端」或新手指引中导入。如果此前未初始化过 Wine，首次启动 Steam 会先完成 Wine 初始化（约 1~3 分钟），期间可耐心等待或在等待时间较长时前往桌面查看进度。'
+      title: '导入与启动 Windows Steam', description: '在系统设置的「Steam 客户端」中导入定制版 Steam 离线包。',
+      details: '从项目的 GitHub 发布页或联系服务群获取旧柚 Pro 定制版 Windows Steam 离线包（ZIP），然后在「系统设置 → Steam 客户端」或新手指引中导入。如果此前未初始化过 Wine，首次启动 Steam 会先完成 Wine 初始化（约 1~3 分钟），期间可耐心等待或在等待时间较长时前往桌面查看进度。'
     },
     {
       id: 'download-library', category: 'library', icon: $r('sys.symbol.folder'),

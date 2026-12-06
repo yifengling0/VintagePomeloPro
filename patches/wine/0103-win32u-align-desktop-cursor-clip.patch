@@ -1,0 +1,142 @@
+Subject: [PATCH] win32u: align compositor desktop cursor clipping with raw pixels
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2707,21 +2707,33 @@
+ }
+ 
+ #ifdef __OHOS__
+-static RECT map_simulated_fullscreen_clip( HWND hwnd, RECT raw_rect )
++static RECT map_fullscreen_clip( HWND hwnd, RECT raw_rect, BOOL desktop_client_clip )
+ {
+     RECT mode_rect;
+     DWORD owner;
+     struct window_rects rects;
+ 
+-    /* Full-mode rectangles from the emulated modeset must cover the same
+-     * client as the presented image, even for a DPI-unaware application. */
+-    if (hwnd && get_simulated_display_rect( &mode_rect ) &&
+-        EqualRect( &raw_rect, &mode_rect ) &&
+-        get_window_thread( hwnd, &owner ) && owner == GetCurrentProcessId() &&
+-        get_dpi_for_window( hwnd ) == USER_DEFAULT_SCREEN_DPI &&
+-        get_window_rects( hwnd, COORDS_SCREEN, &rects, USER_DEFAULT_SCREEN_DPI ) &&
+-        EqualRect( &rects.client, &mode_rect ))
+-        return map_rect_virt_to_raw( mode_rect, USER_DEFAULT_SCREEN_DPI );
++    if (!hwnd || !get_window_thread( hwnd, &owner ) || owner != GetCurrentProcessId() ||
++        get_dpi_for_window( hwnd ) != USER_DEFAULT_SCREEN_DPI ||
++        !get_window_rects( hwnd, COORDS_SCREEN, &rects, USER_DEFAULT_SCREEN_DPI ) ||
++        !EqualRect( &raw_rect, &rects.client ))
++        return raw_rect;
++
++    /* A simulated modeset reports a 96-DPI client rectangle as the monitor. */
++    if (get_simulated_display_rect( &mode_rect ) && EqualRect( &raw_rect, &mode_rect ))
++        return map_rect_virt_to_raw( rects.client, USER_DEFAULT_SCREEN_DPI );
++
++    /* In the compositor desktop there is no simulated modeset. Some legacy
++     * fullscreen games pass their full 96-DPI client rectangle to ClipCursor
++     * from a per-monitor-aware input thread. Match the client before mapping
++     * so partial clips retain their requested coordinates. */
++    if (desktop_client_clip)
++    {
++        const char *desktop_mode = getenv( "WINEHUA_DESKTOP_MODE" );
++
++        if (desktop_mode && !strcmp( desktop_mode, "1" ))
++            return map_rect_virt_to_raw( rects.client, USER_DEFAULT_SCREEN_DPI );
++    }
+     return raw_rect;
+ }
+ #endif
+@@ -2769,7 +2781,7 @@
+     }
+ 
+ #ifdef __OHOS__
+-    monitor_rect = map_simulated_fullscreen_clip( hwnd, monitor_rect );
++    monitor_rect = map_fullscreen_clip( hwnd, monitor_rect, FALSE );
+ #endif
+     TRACE( "win %p clipping fullscreen\n", hwnd );
+ 
+@@ -2930,7 +2942,7 @@
+ 
+         new_rect = map_rect_virt_to_raw( *rect, dpi );
+ #ifdef __OHOS__
+-        new_rect = map_simulated_fullscreen_clip( foreground, new_rect );
++        new_rect = map_fullscreen_clip( foreground, new_rect, !dpi );
+ #endif
+         rect = &new_rect;
+     }
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -80,6 +80,9 @@
+ static const WCHAR mode_countW[] = {'M','o','d','e','C','o','u','n','t',0};
+ static const WCHAR dpiW[] = {'D','p','i',0};
+ static const WCHAR depthW[] = {'D','e','p','t','h',0};
++#ifdef __OHOS__
++static const WCHAR compositor_boundsW[] = {'C','o','m','p','o','s','i','t','o','r','D','e','s','k','t','o','p','B','o','u','n','d','s',0};
++#endif
+ static const WCHAR physicalW[] = {'P','h','y','s','i','c','a','l',0};
+ 
+ static const char  guid_devclass_displayA[] = "{4D36E968-E325-11CE-BFC1-08002BE10318}";
+@@ -127,6 +130,9 @@
+     UINT mode_count;
+     DEVMODEW current;
+     DEVMODEW physical;
++#ifdef __OHOS__
++    RECT compositor_bounds;
++#endif
+     DEVMODEW *modes;
+ };
+ 
+@@ -806,6 +812,12 @@
+     source->physical = source->current;
+     if (read_source_mode( hkey, WINE_ENUM_PHYSICAL_SETTINGS, &source->physical ))
+         source->physical.dmSize = sizeof(source->physical);
++
++#ifdef __OHOS__
++    if (query_reg_ascii_value( hkey, "CompositorDesktopBounds", value, sizeof(buffer) ) &&
++        value->Type == REG_BINARY && value->DataLength == sizeof(source->compositor_bounds))
++        memcpy( &source->compositor_bounds, value->Data, sizeof(source->compositor_bounds) );
++#endif
+ 
+     /* DeviceID */
+     size = query_reg_ascii_value( hkey, "GPUID", value, sizeof(buffer) );
+@@ -2709,7 +2721,18 @@
+         if (monitor->is_clone) info->flags |= MONITOR_FLAG_CLONE;
+         info->dpi = monitor_get_dpi( monitor, MDT_EFFECTIVE_DPI, &x, &y );
+         info->virt = wine_server_rectangle( monitor_get_rect( monitor, 0, MDT_EFFECTIVE_DPI ) );
++#ifdef __OHOS__
++        {
++            RECT raw = monitor_get_rect( monitor, 0, MDT_RAW_DPI );
++            /* Game modes can reduce the Wine virtual monitor while the
++             * compositor and the DPI-scaled windows still use the host extent. */
++            if (monitor->source && is_monitor_active( monitor ))
++                union_rect( &raw, &raw, &monitor->source->compositor_bounds );
++            info->raw = wine_server_rectangle( raw );
++        }
++#else
+         info->raw = wine_server_rectangle( monitor_get_rect( monitor, 0, MDT_RAW_DPI ) );
++#endif
+         info++;
+     }
+ 
+@@ -3050,6 +3073,19 @@
+     if (!(modes = get_virtual_modes( &initial, &maximum, NULL, 0, &modes_count ))) return STATUS_NO_MEMORY;
+     add_modes( &current, modes_count, modes, ctx );
+     free( modes );
++
++#ifdef __OHOS__
++    {
++        const char *desktop_mode = getenv( "WINEHUA_DESKTOP_MODE" );
++        if (desktop_mode && !strcmp( desktop_mode, "1" ))
++        {
++            SetRect( &source->compositor_bounds, maximum.dmPosition.x, maximum.dmPosition.y,
++                     maximum.dmPosition.x + maximum.dmPelsWidth, maximum.dmPosition.y + maximum.dmPelsHeight );
++            set_reg_value( source->key, compositor_boundsW, REG_BINARY,
++                           &source->compositor_bounds, sizeof(source->compositor_bounds) );
++        }
++    }
++#endif
+ 
+     return STATUS_SUCCESS;
+ }

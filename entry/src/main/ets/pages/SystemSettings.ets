@@ -2014,7 +2014,7 @@ struct SystemSettingsPage {
       } else if (section === 'steam') {
         Column({ space: 14 }) {
           SettingsSectionTitle({ title: 'Steam 导入与设定' })
-          Text('通过 OHOS Wine 运行 Windows Steam。请选择含 steam.exe 的 Windows Steam ZIP 导入，导入过程会保留现有游戏库、账号配置和存档。')
+          Text('通过 OHOS Wine 运行 Windows Steam。导入会保留现有游戏库、账号配置和存档。')
             .fontSize(12).lineHeight(18).fontColor(skinColor('text_secondary')).width('100%')
           SteamClientPanel({
             dark: this.usesDarkAppearance(),
