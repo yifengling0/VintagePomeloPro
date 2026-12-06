@@ -1,0 +1,20 @@
+Subject: [PATCH] wow64: Keep unbounded extended allocations within guest addresses
+
+With an address requirements structure, a zero HighestEndingAddress means
+the caller imposes no upper bound. When the thunk is already applying the
+current guest's address limit, use that limit for a zero upper bound too.
+Otherwise a 64-bit allocation can land above 4 GiB and put_addr() truncates
+the returned pointer. Keep explicit bounds and fixed-address calls intact.
+
+diff --git a/dlls/wow64/virtual.c b/dlls/wow64/virtual.c
+--- a/dlls/wow64/virtual.c
++++ b/dlls/wow64/virtual.c
+@@ -119,6 +119,8 @@ static NTSTATUS mem_extended_parameters_32to64( MEM_EXTENDED_PARAMETER **ret_params,
+         if (req32->HighestEndingAddress > highest_user_address) return STATUS_INVALID_PARAMETER;
+         req->LowestStartingAddress = ULongToPtr( req32->LowestStartingAddress );
+         req->HighestEndingAddress  = ULongToPtr( req32->HighestEndingAddress );
++        if (set_limit && !req->HighestEndingAddress)
++            req->HighestEndingAddress = (void *)highest_user_address;
+         req->Alignment             = req32->Alignment;
+     }
+     else if (set_limit)

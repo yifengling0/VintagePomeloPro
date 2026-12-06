@@ -457,6 +457,10 @@
       {
         "path": "patches/wine/0103-win32u-align-desktop-cursor-clip.patch",
         "sha256": "3b78e92f1e95009d4c1506d8d068586b1960e32c472668441cb1e09721062f95"
+      },
+      {
+        "path": "patches/wine/0104-wow64-bound-extended-address-requirements.patch",
+        "sha256": "a3e9effc08a9e3eb5bcab5c44f15d62d0ee6943ecad6772ed78d5185e943cd04"
       }
     ],
     "virglrenderer": [
