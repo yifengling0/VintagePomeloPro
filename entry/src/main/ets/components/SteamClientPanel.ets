@@ -38,6 +38,7 @@ export struct SteamClientPanel {
       this.message = progress.message;
       this.percent = progress.percent;
       this.installed = service.isInstalled();
+      this.compatibility = service.isCompatibility();
     };
     service.subscribe(this.listener);
     DeckLaunchFeedbackService.getInstance().subscribe(this.launchListener);

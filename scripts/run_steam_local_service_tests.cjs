@@ -8,7 +8,8 @@ let openGLProfiles=[];
 let mode='ready', catalogCache=[];
 const fileIo={accessSync:fs.existsSync, statSync:fs.statSync,lstatSync:fs.lstatSync,
   stat:fs.promises.stat, listFile:fs.promises.readdir, listFileSync:p=>fs.readdirSync(p),readTextSync:p=>fs.readFileSync(p,'utf8'),mkdirSync:fs.mkdirSync,
- OpenMode:{CREATE:64,TRUNC:512,WRITE_ONLY:1},openSync:p=>({fd:fs.openSync(p,'w')}),
+ OpenMode:{READ_ONLY:0,CREATE:64,TRUNC:512,WRITE_ONLY:1},openSync:(p,mode)=>({fd:fs.openSync(p,mode===0?'r':'w')}),
+ readSync:(fd,b,{offset,length})=>fs.readSync(fd,Buffer.from(b),0,length,offset ?? null),
  writeSync:(fd,v)=>fs.writeSync(fd,typeof v==='string'?v:Buffer.from(v)),fsyncSync:fs.fsyncSync,closeSync:f=>fs.closeSync(f.fd),rename:fs.promises.rename,unlink:fs.promises.unlink};
 const native={getProcessList:()=>processes.slice(),getWineSession:()=>null,getDesktopRootId:()=>0,
  setSteamGameOpenGLSettings:profiles=>{openGLProfiles=JSON.parse(JSON.stringify(profiles));},
@@ -71,6 +72,23 @@ function manifest(lib,id,name,flags=4){put(lib+'/steamapps/appmanifest_'+id+'.ac
  assert.equal(local.isCompatibility(),false,'saved GPU choice survives restart');
  await local.setCompatibility(true);local.reloadConfiguration();
  assert.equal(local.isCompatibility(),true,'software selection remains available');
+ const clientExe=tmp+'/Steam/steam.exe';
+ put(clientExe);
+ const image=Buffer.alloc(134);
+ image.writeUInt16LE(0x5a4d,0); image.writeUInt32LE(128,60);
+ image.writeUInt32LE(0x4550,128); image.writeUInt16LE(0x8664,132);
+ fs.writeFileSync(clientExe,image);
+ local.reloadConfiguration();
+ assert.equal(local.isAmd64Client(),true);
+ assert.equal(local.isCompatibility(),false,'AMD64 defaults to GPU CEF');
+ await local.setCompatibility(true);
+ local.reloadConfiguration();
+ assert.equal(local.isCompatibility(),true,'AMD64 preserves its software preference');
+ image.writeUInt16LE(0x14c,132);
+ fs.writeFileSync(clientExe,image);
+ local.reloadConfiguration();
+ assert.equal(local.isAmd64Client(),false);
+ assert.equal(local.isCompatibility(),true,'legacy preference is independent');
  local.store=null;local.context=null;
 
  const client=tmp+'/Steam', second=tmp+'/游戏 库';

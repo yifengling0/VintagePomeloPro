@@ -57,7 +57,7 @@ function fixture() {
     isDesktopAbilityForeground:()=>false, usesEmbeddedDesktopHost:()=>false,
     resumeDesktopHost:async()=>{ starts.push({abilityName:'DesktopAbility',parameters:{toplevelId:root}}); } };
   const steam = { canLaunch: () => true, hasForeignClient: () => false, prepareLaunch: async () => {},
-    isCompatibility: () => false, getClientDirectory: () => 'C:/Steam',
+    isCompatibility: () => false, isAmd64Client: () => false, getClientDirectory: () => 'C:/Steam',
     clientCard: () => ({ id: 'steam-client-default', launchTarget: { executable: 'C:/Steam/steam.exe' } }),
     getCards: () => steamCards,
     processesFor: (app, processes, includeUi = false) => processes.filter(p => p.state === 'running' &&
