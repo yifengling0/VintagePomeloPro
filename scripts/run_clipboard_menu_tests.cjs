@@ -91,7 +91,8 @@ function fixture() {
     assert.ok(bar.toolbarX >= 0 && bar.toolbarX+bar.toolbarWidth() <= w);
     assert.ok(bar.toolbarY >= 0 && bar.toolbarY+bar.toolbarHeight() <= h);
     const vertical = bar.resolveToolbarVertical();
-    assert.equal(bar.toolbarActionAt(bar.toolbarX+(vertical?22:282), bar.toolbarY+(vertical?282:26)), 'clipboard');
+    assert.equal(bar.toolbarActionAt(bar.toolbarX+(vertical?22:282), bar.toolbarY+(vertical?282:26)), 'keyboard');
+    assert.equal(bar.toolbarActionAt(bar.toolbarX+(vertical?22:326), bar.toolbarY+(vertical?326:26)), 'clipboard');
   }
   console.log('PASS clipboard menu: metadata visibility, dismissal/late results, Escape/capture, target-safe copy/paste and phone/tablet toolbar hit geometry');
 })().catch(error => { console.error(error); process.exitCode = 1; });
