@@ -52,8 +52,9 @@ public:
 
     bool Initialize();
     bool InitializeSubmissions();
-    bool InitializeOutput();
-    bool RecreateOutput(); // drains submitted work before replacing output resources
+    static VkExtent2D ResolveOutputExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D expected);
+    bool InitializeOutput(VkExtent2D expected = {320, 240});
+    bool RecreateOutput(VkExtent2D expected = {320, 240}); // drains submitted work before replacing output resources
     bool ImportNativeBuffer(OH_NativeBuffer* buffer, int32_t width, int32_t height,
                             DirectVulkanImage& image);
     VkResult Drain(); // teardown/rebuild/error recovery only, never ordinary frames

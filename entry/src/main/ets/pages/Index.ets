@@ -483,6 +483,8 @@ struct Index {
       finished = true;
       manager.setFloatingLayoutAnimating(false);
       manager.setDesktopLauncherVisible(false);
+      const rect = this.resolveMainWindow()?.getWindowProperties().windowRect;
+      if (rect) manager.syncExpandedFloatingSurface(rect.width, rect.height);
       this.showFloatingOverlay().then((): void => {
         this.transitioning = false;
       }).catch((): void => {

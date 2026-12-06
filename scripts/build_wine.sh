@@ -382,6 +382,8 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0101-wayland-keep-physical-pointe
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0102-ntdll-direct-arm64ec-steam-overlay.patch" "Use the compatible Steam overlay load order for Direct ARM64X DXVK"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0103-win32u-align-desktop-cursor-clip.patch" "Align compositor desktop cursor clipping with raw pixels"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0104-wow64-bound-extended-address-requirements.patch" "Keep WoW64 extended allocations within guest addresses"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0105-wayland-keep-enter-out-of-raw-input.patch" "Keep Wayland focus positioning out of Raw Input"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0106-win32u-fullscreen-mode-pixel-metrics.patch" "Report the selected fullscreen pixel extent to legacy games"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

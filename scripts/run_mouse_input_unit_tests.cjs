@@ -247,12 +247,14 @@ virtual.handleToolbarButtonTouch({ ...touch, source: 1, sourceTool: 3 }, () => {
 });
 const visibility = ['desktopOwns', 'canHideCursor', 'onPointerCursor', 'clearExplicitCursorHide',
   'clearDrawnCursorRelease', 'applyPointerVisibility', 'noteAbilityForeground', 'notePointerWindowFocus',
-  'noteDesktopWindowFocus', 'setEntryPointerHostFocused', 'isPointerWindowFocused', 'notePointerHoverLeave',
+  'refreshPointerWindowFocus', 'releasePointerHost', 'noteDesktopWindowFocus', 'setEntryPointerHostFocused', 'isPointerWindowFocused', 'notePointerHoverLeave',
   'setGamePointerPanelOpen', 'clearPointerLockFor', 'setEntryPointerHostForeground']
   .map(name => method('service/WineWindowManager.ets', name)).join('\n');
 const policyExports = {};
 const visibilityChanges = [];
 const forcedHostCursorChanges = [];
+const captureBlocks = [];
+const fusionWindows = new Set();
 const clearedGuestCursorOutputs = [];
 const scheduledTimers = [];
 let nextTimerId = 1;
@@ -260,11 +262,12 @@ let failVisibilityChange = false;
 vm.runInNewContext(ts.transpileModule('export class Policy {\n' + visibility + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText,
   { exports: policyExports, DeviceCapabilityPolicy: { usesManagedWineWindows: () => false },
+    FusionWindowManager: { getInstance: () => ({ getWindow: id => fusionWindows.has(id) }) },
     CURSOR_HIDE_SETTLE_MS: 40, CURSOR_DRAWN_RELEASE_MS: 80,
     setTimeout(fn) { const id = nextTimerId++; scheduledTimers.push({ id, fn, cleared: false }); return id; },
     clearTimeout(id) { const t = scheduledTimers.find(item => item.id === id); if (t) t.cleared = true; },
     testNapi: {
-      setHostCursorForcedVisible(visible) { forcedHostCursorChanges.push(visible); },
+      setHostCursorForcedVisible(visible, blocked) { forcedHostCursorChanges.push(visible); captureBlocks.push(blocked); },
       clearGuestCursorPosition(output) { clearedGuestCursorOutputs.push(output); }
     },
     pointer: { setPointerVisibleSync(visible) {
@@ -280,7 +283,7 @@ const policy = new policyExports.Policy();
 Object.assign(policy, { isDesktopMode: true, desktopAbilityRunning: true, desktopAbilityForeground: true,
   desktopWindowFocused: true, desktopLauncherVisible: true, desktopRootId: 1,
   entryPointerHostForeground: true, entryPointerHostFocused: true,
-  destroyed: new Set(), foregroundAbilities: new Set(), inactivePointerWindows: new Set(),
+  pointerFocusLossListeners: new Set(), destroyed: new Set(), foregroundAbilities: new Set(), inactivePointerWindows: new Set(),
   pointerLockToplevel: 0, cursorHiddenToplevel: 0, cursorDrawnToplevel: 0,
   cursorHideTimer: -1, cursorDrawnReleaseTimer: -1, effectiveHidden: false,
   nativeHostCursorForcedVisible: null, gamePointerPanelOpen: false,
@@ -376,6 +379,22 @@ policy.onPointerCursor(true, 10, false, true);
 assert.deepEqual(forcedHostCursorChanges.splice(0), [true], 'show mode forces native host cursor visible');
 assert.deepEqual(visibilityChanges.splice(0), [], 'show mode never hides system cursor');
 assert.equal(policy.effectiveHidden, false, 'show mode keeps system cursor visible');
+assert.equal(captureBlocks.at(-1), false, 'system cursor preference allows game capture');
+policy.onPointerCursor(true, 10, true, false);
+policy.onPointerCursor(false, 10, true, false);
+assert.deepEqual(visibilityChanges.splice(0), [false, true], 'actual capture temporarily hides the system arrow');
+policy.isDesktopMode = false;
+fusionWindows.add(33);
+policy.refreshPointerWindowFocus(33, {isFocused: () => true});
+policy.noteAbilityForeground(33, true);
+assert.equal(policy.isPointerWindowFocused(33), true);
+policy.setEntryPointerHostForeground(false);
+assert.equal(policy.isPointerWindowFocused(33), false);
+policy.setEntryPointerHostForeground(true);
+policy.notePointerWindowFocus(33, false);
+assert.equal(policy.isPointerWindowFocused(33), false);
+policy.refreshPointerWindowFocus(33, {isFocused: () => true});
+assert.equal(policy.isPointerWindowFocused(33), true);
 policy.hostCursorMode = 'auto';
 console.log('mouse_input: hardware, touch, calibration, all entrances, cursor ownership and visibility PASS');
 

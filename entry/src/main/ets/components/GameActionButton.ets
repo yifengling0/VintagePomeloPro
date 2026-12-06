@@ -60,14 +60,14 @@ export struct GameActionButton {
       .opacity(this.disabled ? 0.45 : 1)
       .hitTestBehavior(HitTestMode.Block).id(this.controlId)
       .onTouch((event: TouchEvent): void => {
-        if (!this.gate.shouldHandleTouch(event.source, event.sourceTool)) return;
+        if (!this.gate.shouldHandleTouch(event.source, event.sourceTool, undefined, event.deviceId)) return;
         event.stopPropagation();
         if (event.type === TouchType.Down) this.pressed = true;
         else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.pressed = false;
         if (event.type === TouchType.Up) this.invoke();
       })
       .onMouse((event: MouseEvent): void => {
-        if (!this.gate.shouldHandleMouse(event.source, event.sourceTool)) return;
+        if (!this.gate.shouldHandleMouse(event.source, event.sourceTool, undefined, event.deviceId)) return;
         event.stopPropagation();
         if (event.action === MouseAction.Press) this.pressed = true;
         else if (event.action === MouseAction.Release) this.pressed = false;

@@ -264,6 +264,13 @@ export default function localUnitTest() {
       expect(gate.shouldHandleTouch(0, 0, 1000)).assertTrue();
       expect(gate.shouldHandleMouse(0, 0, 1200)).assertFalse();
       expect(gate.shouldHandleMouse(0, 0, 1400)).assertTrue();
+      expect(gate.shouldHandleTouch(2, 1, 2000, 3)).assertTrue();
+      expect(gate.shouldHandleMouse(0, 0, 2001, 12)).assertTrue();
+      expect(gate.shouldHandleMouse(0, 0, 2001, 3)).assertFalse();
+      expect(gate.shouldHandleMouse(0, 0, 2001)).assertFalse();
+      expect(gate.shouldHandleMouse(0, 0, 2001, 0)).assertFalse();
+      expect(gate.shouldHandleTouch(2, 1, 3000, 0)).assertTrue();
+      expect(gate.shouldHandleMouse(0, 0, 3001, 12)).assertFalse();
     });
 
     it('keepsMediaFoundationCompatOffByDefault', 0, () => {

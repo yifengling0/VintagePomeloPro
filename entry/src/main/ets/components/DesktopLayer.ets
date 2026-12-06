@@ -46,24 +46,15 @@ class DesktopController extends XComponentController {
     if (rootId > 0) {
       try {
         testNapi.resizeRenderer(rootId, rect.surfaceWidth, rect.surfaceHeight, BigInt(surfaceId));
-        // 浮窗模式: 桌面分辨率由 prepareOutputForOrientation 设定, XComponent
-        // 只做 letterbox 显示口。动画中/缩略态/全屏态都不要 syncOutputSize,
-        // 否则 explorer 会再提交 desktop-shell。
         if (DeviceCapabilityPolicy.usesManagedWineWindows()) {
           WineWindowManager.getInstance().refreshManagedDisplay();
           return;
         }
         if (AppSettingsStore.getInstance().getGlobalSettings().desktopWindowMode === DesktopWindowMode.FLOATING) {
-          hilog.info(DOMAIN, 'LIFE', '[XComp] floating: skip root resize, letterbox full desktop');
+          WineWindowManager.getInstance().syncExpandedFloatingSurface(rect.surfaceWidth, rect.surfaceHeight);
           return;
         }
-        const s = WineWindowManager.getInstance().getEffectiveScale();
-        const outW = Math.round(rect.surfaceWidth / s);
-        const outH = Math.round(rect.surfaceHeight / s);
-        // surface 是真实可见区: 用它同步 Wayland 输出尺寸, 保证桌面 1:1
-        // 铺满且触摸坐标对齐 (窗口 rect 在安全区模式下比 surface 大)。
-        if (!WineWindowManager.getInstance().syncOutputSize(rect.surfaceWidth, rect.surfaceHeight)) return;
-        testNapi.notifyToplevelResize(rootId, outW, outH);
+        WineWindowManager.getInstance().syncOutputSize(rect.surfaceWidth, rect.surfaceHeight);
       } catch (_) {}
     }
   }
@@ -187,6 +178,8 @@ export struct DesktopLayer {
   // 合成派发的 touch 事件 (见 onTouch 注释 — 合成 touch 会把手势状态机的
   // "等 Up 再补发 Press+Release" 作用到鼠标上, 静止点击被压成 0ms 脉冲,
   // dinput 轮询类游戏 (PAL2) 看不见这次点击)
+  private mouseX: number = 0;
+  private mouseY: number = 0;
   private leftBtnTl: number = 0;
   private mouseLeftActive: boolean = false;
   // hover 移动抽样日志计数
@@ -199,7 +192,35 @@ export struct DesktopLayer {
     }
   }
 
+  private releaseMouseButtons = (outputId: number): void => {
+    if (outputId !== WineWindowManager.getInstance().getDesktopRootId()) return;
+    const release = (owner: number, button: number): void => {
+      if (owner > 0) testNapi.sendPointerEvent(owner, MouseAction.Release, this.mouseX, this.mouseY,
+        mapMouseButton(button), 0, 0, true);
+    };
+    release(this.leftBtnTl, MouseButton.Left);
+    release(this.rightBtnTl, MouseButton.Right);
+    release(this.midBtnTl, MouseButton.Middle);
+    this.leftBtnTl = this.rightBtnTl = this.midBtnTl = 0;
+    this.mouseLeftActive = false;
+  };
+
+  private foldDisplayChanged = (): void => {
+    const manager = WineWindowManager.getInstance();
+    if (this.floating || manager.floatingLayoutAnimating || !manager.isPointerWindowFocused(manager.getDesktopRootId())) return;
+    try {
+      const rect = this.controller.getXComponentSurfaceRect();
+      if (this.desktopWindowMode === DesktopWindowMode.FLOATING) {
+        manager.syncExpandedFloatingSurface(rect.surfaceWidth, rect.surfaceHeight);
+      } else {
+        manager.syncOutputSize(rect.surfaceWidth, rect.surfaceHeight);
+      }
+    } catch (_) {}
+  };
+
   aboutToAppear(): void {
+    WineWindowManager.getInstance().observePointerFocusLoss(this.releaseMouseButtons, true);
+    try { display.on('foldDisplayModeChange', this.foldDisplayChanged); } catch (_) {}
     this.settings = AppSettingsStore.getInstance().getGlobalSettings();
     this.applyCornerSafeMargin();
     InputProfileService.getInstance().initialize(getContext(this) as common.UIAbilityContext).then(() => {
@@ -225,6 +246,9 @@ export struct DesktopLayer {
   }
 
   aboutToDisappear(): void {
+    this.releaseMouseButtons(WineWindowManager.getInstance().getDesktopRootId());
+    WineWindowManager.getInstance().observePointerFocusLoss(this.releaseMouseButtons, false);
+    try { display.off('foldDisplayModeChange', this.foldDisplayChanged); } catch (_) {}
     InputOverlayWindowCoordinator.getInstance().releaseSurfaceBounds(this.inputSurface);
     if (this.gamepadConnectionCallback) {
       GamepadManager.getInstance().unsubscribeConnection(this.gamepadConnectionCallback);
@@ -359,7 +383,7 @@ export struct DesktopLayer {
       .onTouch((ev: TouchEvent) => {
         // 悬浮窗态: 输入旁路 (点击/拖动由 Index 悬浮交互层接管)
         if (this.floating) return;
-        if (!this.eventGate.shouldHandleTouch(ev.source, ev.sourceTool)) return;
+        if (!this.eventGate.shouldHandleTouch(ev.source, ev.sourceTool, undefined, ev.deviceId)) return;
         try {
           // ── 双指滚动 ──
           if (ev.touches.length >= 2) {
@@ -571,18 +595,20 @@ export struct DesktopLayer {
       .onMouse((ev: MouseEvent) => {
         // 悬浮窗态: 输入旁路 (物理鼠标同样不转发给 Wine)
         if (this.floating) return;
-        if (!this.eventGate.shouldHandleMouse(ev.source, ev.sourceTool)) return;
+        if (!this.eventGate.shouldHandleMouse(ev.source, ev.sourceTool, undefined, ev.deviceId)) return;
+        const manager = WineWindowManager.getInstance();
+        if (ev.action === MouseAction.Press) manager.refreshFocusOnPointerPress(manager.getDesktopRootId());
         if (ev.action === MouseAction.Move &&
           !WineWindowManager.getInstance().isPointerWindowFocused(WineWindowManager.getInstance().getDesktopRootId())) {
           return;
         }
         this.noteHardwareActivity();
+        const px = this.mouseX = Math.round(vp2px(ev.x));
+        const py = this.mouseY = Math.round(vp2px(ev.y));
         try {
           // Physical mouse events are routed here exclusively. Touch-generated
           // mouse events are rejected by InputEventGate above.
           if (ev.action === MouseAction.Move) {
-            const px = Math.round(vp2px(ev.x));
-            const py = Math.round(vp2px(ev.y));
             // 按键按住拖动: 发给按下捕获的 tl; 否则按当前位置找目标
             // (跨窗口 enter/leave 由注入层 ACT_MOVE 的焦点判定处理)
             let tl = this.leftBtnTl || this.rightBtnTl || this.midBtnTl;
@@ -601,8 +627,6 @@ export struct DesktopLayer {
             return;
           }
           if (ev.action !== MouseAction.Press && ev.action !== MouseAction.Release) return;
-          const px = Math.round(vp2px(ev.x));
-          const py = Math.round(vp2px(ev.y));
           // ── 物理鼠标左键: 真实时序直通 (按下即转发, 不等手势判定) ──
           // OHOS 对左键同时派发 mouse 事件和合成 touch 事件; 合成 touch 走
           // onTouch 手势状态机会把静止点击压成 Press+Release 同刻脉冲

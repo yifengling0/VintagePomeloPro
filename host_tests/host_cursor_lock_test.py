@@ -137,6 +137,9 @@ int main() {
     p.ApplyHostCursorLock(true,13);
     p.NotePhysicalPointerMotion(13);settled(p);
     CHECK(hostLocked);CHECK(events.back()==std::make_pair(true,13u));
+    p.SetHostCursorForcedVisible(true);settled(p);CHECK(!hostLocked);CHECK(!events.back().first);
+    p.SetHostCursorForcedVisible(false);settled(p);CHECK(!hostLocked);
+    p.NotePhysicalPointerMotion(13);settled(p);CHECK(hostLocked);CHECK(events.back().first);
     const auto locks=lockCalls;
     p.ApplyHostCursorLock(true,1);settled(p);
     CHECK(!hostLocked);CHECK(lockCalls==locks);
@@ -144,7 +147,7 @@ int main() {
     fail=true;
     p.NotePhysicalPointerMotion(10);
     p.ApplyHostCursorLock(true,10);settled(p);
-    CHECK(events.back().first);CHECK(!hostLocked);
+    CHECK(!events.back().first);CHECK(!hostLocked);
     p.ApplyHostCursorLock(false,0);settled(p);CHECK(!events.back().first);
     fail=false;entered=false;blocked=true;
     p.NotePhysicalPointerMotion(10);

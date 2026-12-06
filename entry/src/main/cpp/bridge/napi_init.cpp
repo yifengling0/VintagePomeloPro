@@ -1354,12 +1354,14 @@ static napi_value FindToplevelAt(napi_env env, napi_callback_info info) {
 }
 
 static napi_value SetHostCursorForcedVisible(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value args[1];
+    size_t argc = 2;
+    napi_value args[2];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     bool visible = false;
     if (argc && napi_get_value_bool(env, args[0], &visible) == napi_ok) {
-        PointerExtras::GetInstance()->SetHostCursorForcedVisible(visible);
+        bool blockCapture = visible; // Preserve one-argument callers.
+        if (argc > 1 && napi_get_value_bool(env, args[1], &blockCapture) != napi_ok) return nullptr;
+        PointerExtras::GetInstance()->SetHostCursorForcedVisible(blockCapture);
         Seat::GetInstance()->SetCursorOverlayEnabled(!visible);
     }
     return nullptr;

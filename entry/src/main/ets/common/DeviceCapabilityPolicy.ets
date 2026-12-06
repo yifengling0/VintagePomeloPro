@@ -2,7 +2,7 @@ import { isValueAddedVisibleOnDevice } from '../model/ValueAddedModels';
 import deviceInfo from '@ohos.deviceInfo';
 import { settings } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { hilog } from '../service/LogService';
 import { ScreenOrientationSetting } from '../model/AppModels';
 
@@ -106,6 +106,13 @@ export class DeviceCapabilityPolicy {
     return type === '2in1';
   }
 
+  static usesExpandedFoldDisplay(): boolean {
+    if (!DeviceCapabilityPolicy.isPhoneDevice()) return false;
+    try {
+      return display.isFoldable() && display.getFoldDisplayMode() === display.FoldDisplayMode.FOLD_DISPLAY_MODE_FULL;
+    } catch (_) { return false; }
+  }
+
   static supportsSensorRotation(): boolean {
     return DeviceCapabilityPolicy.isPhoneDevice();
   }
@@ -155,7 +162,8 @@ export class DeviceCapabilityPolicy {
       try {
         const rect = target.getWindowProperties().windowRect;
         if (rect.width > 0 && rect.height > 0 &&
-          (needLandscape ? rect.width >= rect.height : rect.height >= rect.width)) {
+          (DeviceCapabilityPolicy.usesExpandedFoldDisplay() ||
+           (needLandscape ? rect.width >= rect.height : rect.height >= rect.width))) {
           hilog.info(DOMAIN, tag, 'final window rect=%{public}dx%{public}d orientation=%{public}s',
             rect.width, rect.height, setting);
           return;

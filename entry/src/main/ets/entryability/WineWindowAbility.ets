@@ -133,6 +133,7 @@ export default class WineWindowAbility extends UIAbility {
           this.cleanup();
         } else if (eventType === window.WindowEventType.WINDOW_SHOWN) {
 
+          WineWindowManager.getInstance().refreshPointerWindowFocus(this.toplevelId, mainWindow);
           hilog.info(DOMAIN, TAG, '[WWA] #%{public}d  WINDOW_SHOWN → resume input', this.toplevelId);
           try { testNapi.setToplevelVisible(this.toplevelId, true); } catch (_) {}
         } else if (eventType === window.WindowEventType.WINDOW_ACTIVE ||
@@ -205,6 +206,7 @@ export default class WineWindowAbility extends UIAbility {
     if (this.mainWindow) WineWindowManager.getInstance().setWineDisplayWindow(this.mainWindow);
     if (this.mainWindow) WineImeCoordinator.getInstance().foreground(this.toplevelId, this.mainWindow, true);
 
+    if (this.mainWindow) WineWindowManager.getInstance().refreshPointerWindowFocus(this.toplevelId, this.mainWindow);
     WineWindowManager.getInstance().noteAbilityForeground(this.toplevelId, true);
     hilog.info(DOMAIN, TAG, '[WWA] onForeground tl=%{public}d', this.toplevelId);
     try { testNapi.setToplevelVisible(this.toplevelId, true); } catch (_) {}

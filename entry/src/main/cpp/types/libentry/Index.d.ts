@@ -310,7 +310,7 @@ export const notifyToplevelResize: (toplevelId: number, w: number, h: number, re
 export const notifyToplevelResizeEnd: (toplevelId: number) => void;
 export const setToplevelVisible: (toplevelId: number, visible: boolean) => void;
 export const clearGuestCursorPosition: (outputToplevelId: number) => void;
-export const setHostCursorForcedVisible: (visible: boolean) => void;
+export const setHostCursorForcedVisible: (visible: boolean, blockCapture?: boolean) => void;
 export const getWineStartupState: () => string;
 export const getProcessList: () => Array<{pid: number, name: string, path: string, state: string, desktopShell: boolean}>;
 export const killProcess: (pid: number) => boolean;

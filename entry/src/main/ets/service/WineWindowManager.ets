@@ -88,8 +88,10 @@ export class WineWindowManager {
   private cursorDrawnToplevel: number = 0;
   private cursorHideTimer: number = -1;
   private cursorDrawnReleaseTimer: number = -1;
+  private pointerFocusLossListeners: Set<(id: number) => void> = new Set();
   private inactivePointerWindows: Set<number> = new Set();
   private effectiveHidden: boolean = false;
+  private nativeCaptureBlocked: boolean | null = null;
   private nativeHostCursorForcedVisible: boolean | null = null;
   private gamePointerPanelOpen: boolean = false;
   private hostCursorMode: HostCursorMode = 'show';
@@ -423,6 +425,17 @@ export class WineWindowManager {
     }
   }
 
+  syncExpandedFloatingSurface(width: number, height: number): void {
+    if (this.desktopLauncherVisible || this.floatingLayoutAnimating || this.desktopRootId <= 0 ||
+        AppSettingsStore.getInstance().usesManagedWineWindows()) return;
+    try {
+      const current = this.getWineLaunchDisplay();
+      if (width === this.outputHostWidth && height === this.outputHostHeight &&
+          current.id === this.outputHostDisplayId && current.densityPixels === this.displayScale) return;
+      this.syncOutputSize(width, height, true, current);
+    } catch (_) {}
+  }
+
   syncOutputSize(widthPx: number, heightPx: number, forceToplevelResize: boolean = false,
     managedDisplay?: display.Display): boolean {
     if (widthPx <= 0 || heightPx <= 0) return false;
@@ -430,7 +443,7 @@ export class WineWindowManager {
       // Phone orientation transactions can first expose the old rectangle.
       // Keep renderer sizing separate: a transient host surface can resize,
       // but must not redefine the Wine desktop's resolution or configure it.
-      if (DeviceCapabilityPolicy.isPhoneDevice() &&
+      if (DeviceCapabilityPolicy.isPhoneDevice() && !DeviceCapabilityPolicy.usesExpandedFoldDisplay() &&
         this.presentationMode === WinePresentationMode.DESKTOP) {
         const orientation = AppSettingsStore.getInstance().getGlobalSettings().desktopOrientation
           ?? ScreenOrientationSetting.SENSOR_LANDSCAPE;
@@ -498,11 +511,7 @@ export class WineWindowManager {
       // Treating it as neither landscape nor portrait created a 640x1416
       // Wayland output while the Ability rotated to 2832x1280 afterwards.
       const wantsLandscape = setting !== ScreenOrientationSetting.PORTRAIT;
-      if (wantsLandscape && !isLandscape) {
-        const swapped = width;
-        width = height;
-        height = swapped;
-      } else if (!wantsLandscape && isLandscape) {
+      if (!DeviceCapabilityPolicy.usesExpandedFoldDisplay() && wantsLandscape !== isLandscape) {
         const swapped = width;
         width = height;
         height = swapped;
@@ -655,8 +664,8 @@ export class WineWindowManager {
     ModalWindowManager.getInstance().destroyForOwner(toplevelId);
     FusionWindowManager.getInstance().destroy(toplevelId);
     this.moveGrabPending.delete(toplevelId);
-    this.clearPointerLockFor(toplevelId);
     this.foregroundAbilities.delete(toplevelId);
+    this.clearPointerLockFor(toplevelId);
     this.abilityContexts.delete(toplevelId);
     this.windows.delete(toplevelId);
     this.windowStages.delete(toplevelId);
@@ -767,31 +776,52 @@ export class WineWindowManager {
     this.applyPointerVisibility();
   }
 
+  observePointerFocusLoss(listener: (id: number) => void, subscribe: boolean): void {
+    if (subscribe) this.pointerFocusLossListeners.add(listener);
+    else this.pointerFocusLossListeners.delete(listener);
+  }
+
+  private releasePointerHost(id: number): void {
+    if (id <= 0) return;
+    this.pointerFocusLossListeners.forEach((listener: (id: number) => void) => listener(id));
+    try { testNapi.clearGuestCursorPosition(id); } catch (_) {}
+  }
+
+  refreshFocusOnPointerPress(id: number): void {
+    if (id <= 0 || this.isPointerWindowFocused(id)) return;
+    if (!this.desktopOwns(id)) {
+      const host = this.windows.get(id);
+      if (host) this.refreshPointerWindowFocus(id, host);
+    } else if (this.desktopAbilityRunning) {
+      try { if (this.wineDisplayWindow?.isFocused()) this.noteDesktopWindowFocus(true); } catch (_) {}
+    } else {
+      try { if (this.mainWindow?.isFocused()) this.setEntryPointerHostFocused(true); } catch (_) {}
+    }
+  }
+
+  refreshPointerWindowFocus(id: number, host: window.Window): void {
+    try { this.notePointerWindowFocus(id, host.isFocused()); } catch (_) {}
+  }
+
   notePointerWindowFocus(id: number, focused: boolean): void {
     if (focused) {
       this.inactivePointerWindows.delete(id);
     } else {
       this.inactivePointerWindows.add(id);
-      if (id > 0) {
-        try { testNapi.clearGuestCursorPosition(id); } catch (_) {}
-      }
+      this.releasePointerHost(id);
     }
     this.applyPointerVisibility();
   }
 
   noteDesktopWindowFocus(focused: boolean): void {
     this.desktopWindowFocused = focused;
-    if (!focused && this.desktopRootId > 0) {
-      try { testNapi.clearGuestCursorPosition(this.desktopRootId); } catch (_) {}
-    }
+    if (!focused) this.releasePointerHost(this.desktopRootId);
     this.applyPointerVisibility();
   }
 
   setEntryPointerHostFocused(focused: boolean): void {
     this.entryPointerHostFocused = focused;
-    if (!focused && this.desktopRootId > 0) {
-      try { testNapi.clearGuestCursorPosition(this.desktopRootId); } catch (_) {}
-    }
+    if (!focused && !this.desktopAbilityRunning) this.releasePointerHost(this.desktopRootId);
     this.applyPointerVisibility();
   }
 
@@ -803,7 +833,8 @@ export class WineWindowManager {
       }
       return !this.desktopLauncherVisible && this.entryPointerHostForeground && this.entryPointerHostFocused;
     }
-    return this.foregroundAbilities.has(toplevelId) && !this.inactivePointerWindows.has(toplevelId);
+    return this.foregroundAbilities.has(toplevelId) && !this.inactivePointerWindows.has(toplevelId) &&
+      (!FusionWindowManager.getInstance().getWindow(toplevelId) || this.entryPointerHostForeground);
   }
 
   notePointerHoverLeave(outputId: number): void {
@@ -1631,6 +1662,8 @@ export class WineWindowManager {
       (winId: number, subWin: window.Window) => {
       this.pendingStarts.delete(winId);
       this.registerWindow(winId, subWin);
+      this.refreshPointerWindowFocus(winId, subWin);
+      this.noteAbilityForeground(winId, true);
       try { testNapi.registerHostWindow(subWin.getWindowProperties().id); } catch (_) { /* ignore */ }
       try {
         subWin.on('windowRectChange', (change: window.RectChangeOptions) => {
@@ -1957,7 +1990,7 @@ export class WineWindowManager {
   markDesktopAbilityBackground(rootId: number): void {
     if (this.desktopAbilityRootId !== rootId) return;
     this.desktopAbilityForeground = false;
-    this.desktopWindowFocused = false;
+    this.noteDesktopWindowFocus(false);
     hilog.info(DOMAIN, TAG, '[MW] DesktopAbility background for root #%{public}d', rootId);
     // 回到悬浮/后台: 即使 wine 相对模式仍存活也禁止隐藏 → 恢复系统光标
     this.applyPointerVisibility();
@@ -2005,7 +2038,7 @@ export class WineWindowManager {
   private canHideCursor(fromToplevel: number, drawn: boolean = false): boolean {
     if (fromToplevel <= 0 || this.destroyed.has(fromToplevel)) return false;
     if (!this.desktopOwns(fromToplevel)) {
-      return this.foregroundAbilities.has(fromToplevel) && !this.inactivePointerWindows.has(fromToplevel);
+      return this.isPointerWindowFocused(fromToplevel);
     }
     if (this.desktopAbilityRunning || DeviceCapabilityPolicy.usesManagedWineWindows()) {
       if (!this.desktopAbilityForeground || !this.desktopWindowFocused) return false;
@@ -2090,9 +2123,7 @@ export class WineWindowManager {
 
   setEntryPointerHostForeground(foreground: boolean): void {
     this.entryPointerHostForeground = foreground;
-    if (foreground) this.entryPointerHostFocused = true;
-    else this.entryPointerHostFocused = false;
-    this.applyPointerVisibility();
+    this.setEntryPointerHostFocused(foreground);
   }
 
   private clearPointerLockFor(id: number): void {
@@ -2115,16 +2146,20 @@ export class WineWindowManager {
     if (!activeHost) {
       this.clearDrawnCursorRelease();
     }
-    const forceHostCursor = this.hostCursorMode === 'show' || this.hostCursorMenuOpen ||
-      this.gamePointerPanelOpen || !activeHost;
-    if (forceHostCursor !== this.nativeHostCursorForcedVisible) {
-      this.nativeHostCursorForcedVisible = forceHostCursor;
-      try { testNapi.setHostCursorForcedVisible(forceHostCursor); } catch (_) {}
+    const blockCapture = this.hostCursorMenuOpen || this.gamePointerPanelOpen || !activeHost;
+    const forceHostCursor = this.hostCursorMode === 'show' || blockCapture;
+    if (forceHostCursor !== this.nativeHostCursorForcedVisible || blockCapture !== this.nativeCaptureBlocked) {
+      try {
+        testNapi.setHostCursorForcedVisible(forceHostCursor, blockCapture);
+        this.nativeHostCursorForcedVisible = forceHostCursor;
+        this.nativeCaptureBlocked = blockCapture;
+      } catch (_) {}
     }
-    const automaticHide = this.canHideCursor(this.pointerLockToplevel) || explicitlyHidden ||
+    const captured = this.canHideCursor(this.pointerLockToplevel);
+    const automaticHide = explicitlyHidden ||
       this.canHideCursor(this.cursorDrawnToplevel, true);
     const shouldHide = !this.gamePointerPanelOpen && !this.hostCursorMenuOpen &&
-      (this.hostCursorMode === 'hide' ? activeHost : this.hostCursorMode === 'auto' && automaticHide);
+      (captured || (this.hostCursorMode === 'hide' ? activeHost : this.hostCursorMode === 'auto' && automaticHide));
     if (shouldHide === this.effectiveHidden) return;
     try {
       pointer.setPointerVisibleSync(!shouldHide);

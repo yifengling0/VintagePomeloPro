@@ -260,14 +260,10 @@ void FramePlanner::PlanFullscreenLocked(FramePlan& plan) {
 bool FramePlanner::SubsurfaceCoversContentRect(const CompositorLayer& layer,
                                                int fullscreenX, int fullscreenY,
                                                int contentW, int contentH) {
-    const auto& sl = *layer.sub;
-    if (sl.w <= 0 || sl.h <= 0) return false;
-    const int dispW = DisplaySizeAfterViewportClamped(sl.vpDstW, sl.w);
-    const int dispH = DisplaySizeAfterViewportClamped(sl.vpDstH, sl.h);
     const int relX = layer.x - fullscreenX;
     const int relY = layer.y - fullscreenY;
     return relX <= 0 && relY <= 0 &&
-           relX + dispW >= contentW && relY + dispH >= contentH;
+           int64_t(relX) + layer.w >= contentW && int64_t(relY) + layer.h >= contentH;
 }
 
 bool FramePlanner::DetectFullscreenContentCoveredLocked(const FramePlan& plan) const {
@@ -407,8 +403,7 @@ bool FramePlanner::TryShmFullscreenDirectLocked(uint32_t id,
                             if ((sl.shmFormat != 0 || sl.opaque) &&
                                 layer.x == plan.fullscreenX + plan.transform.srcX &&
                                 layer.y == plan.fullscreenY + plan.transform.srcY &&
-                                (sl.vpDstW <= 0 || sl.vpDstW == sl.w) &&
-                                (sl.vpDstH <= 0 || sl.vpDstH == sl.h))
+                                layer.w == sl.w && layer.h == sl.h && layer.sampling == DirectImageSampling{})
                                 contentSub = &sl;
                         }
                         continue;
@@ -592,16 +587,15 @@ bool FramePlanner::ComputeDamageRectLocked(ToplevelManager::ToplevelState* rst,
                     // 全屏 SHM 游戏: R 贡献 = fit 后屏幕区域 — 与
                     // blitSubsurface 全屏分支同源映射 (FitMapLayerRect),
                     // 保证 R 恰好=变化内容的显示区域 (黑边区无需重画)
-                    const int dispW = DisplaySizeAfterViewportClamped(sl.vpDstW, layer.w);
-                    const int dispH = DisplaySizeAfterViewportClamped(sl.vpDstH, layer.h);
                     FitMapLayerRect(plan.transform, layer.x - plan.fullscreenX,
                                     layer.y - plan.fullscreenY,
-                                    dispW, dispH, ux, uy, uw, uh);
+                                    layer.w, layer.h, ux, uy, uw, uh);
                 } else {
                     ux = layer.x; uy = layer.y; uw = layer.w; uh = layer.h;
                     // 与 blitSubsurface 同规则的 dmg 包围盒裁剪 (显示内容
                     // 更窄时重绘范围随之收窄; 无效/为空用全层矩形兜底)
                     if (it != comp_.lastSubSerial_.end() && it->second + 1 == sl.shmCommitSerial &&
+                        layer.w == sl.w && layer.h == sl.h && layer.sampling == DirectImageSampling{} &&
                         sl.dmgW > 0 && sl.dmgH > 0) {
                         const auto rect = PixelRect{sl.dmgX, sl.dmgY,
                             static_cast<int64_t>(sl.dmgX) + sl.dmgW,
@@ -712,10 +706,6 @@ void FramePlanner::SnapshotBlitSourcesLocked(ToplevelManager::ToplevelState* rst
         // 快照+重画 (半透明层以本次重建的底混合, 见 R 注释)。
         int x = layer.x, y = layer.y, w = layer.w, h = layer.h;
         if (plan.hasFullscreen && layer.toplevelId == plan.fullscreenId) {
-            if (layer.type == CompositorLayer::Type::Subsurface) {
-                w = DisplaySizeAfterViewportClamped(layer.sub->vpDstW, w);
-                h = DisplaySizeAfterViewportClamped(layer.sub->vpDstH, h);
-            }
             FitMapLayerRect(plan.transform, x - plan.fullscreenX, y - plan.fullscreenY,
                             w, h, x, y, w, h);
         }
@@ -745,7 +735,6 @@ void FramePlanner::SnapshotBlitSourcesLocked(ToplevelManager::ToplevelState* rst
             const auto& sl = *layer.sub;
             bs.w = sl.w; bs.h = sl.h;
             bs.shmFormat = sl.shmFormat; bs.opaque = sl.opaque;
-            bs.vpDstW = sl.vpDstW; bs.vpDstH = sl.vpDstH;
             comp_.lastSubSerial_[sl.surfaceKey] = sl.shmCommitSerial;  // 局部合成基准
             auto& buf = comp_.snapPool_[li];
             if (sl.shmFormat == 0) {
@@ -910,55 +899,16 @@ void FrameBlitter::BlitSubsurface(const FramePlan& plan, const CompositorLayer& 
                                   const BlitSource& bs, std::vector<uint8_t>& composited) {
     if (bs.skip) return;
     if (layer.w <= 0 || layer.h <= 0) return;
-    int layerX = layer.x;
-    int layerY = layer.y;
-    size_t expectSz = (size_t)bs.w * bs.h * 4;
-    if (bs.pixels->size() < expectSz) {
-        OH_LOG_WARN(LOG_APP, "[MW-SUBSURF] layer size mismatch: w=%{public}d h=%{public}d px=%{public}zu expected=%{public}zu",
-                    bs.w, bs.h, bs.pixels->size(), expectSz);
-        return;
-    }
-    if (plan.hasFullscreen && layer.toplevelId == plan.fullscreenId) {
-        const int layerDispW = DisplaySizeAfterViewportClamped(bs.vpDstW, bs.w);
-        const int layerDispH = DisplaySizeAfterViewportClamped(bs.vpDstH, bs.h);
-        // 与输入 FindInputTargetAt 全屏分支同几何 (FitMapLayerRect 唯一实现)
-        int layerDstX, layerDstY, layerDstW, layerDstH;
-        FitMapLayerRect(plan.transform, layerX - plan.fullscreenX, layerY - plan.fullscreenY,
-                        layerDispW, layerDispH,
-                        layerDstX, layerDstY, layerDstW, layerDstH);
-        BlitScaled(composited.data(), plan.rootW, plan.rootH,
-                   bs.pixels->data(), bs.w, layerDispW, layerDispH,
-                   layerDstX, layerDstY, layerDstW, layerDstH,
-                   bs.shmFormat == 0 && !bs.opaque,
-                   plan.dmg.full ? 0 : plan.dmg.x, plan.dmg.full ? 0 : plan.dmg.y,
-                   plan.dmg.full ? 0 : plan.dmg.w, plan.dmg.full ? 0 : plan.dmg.h);
-        return;
-    }
-    int srcX = 0, srcY = 0, dstX = 0, dstY = 0, copyW = 0, copyH = 0;
-    if (!ClipBlitToTarget(layerX, layerY, bs.w, bs.h, plan.rootW, plan.rootH,
-                          srcX, srcY, dstX, dstY, copyW, copyH))
-        return;
-    int renderW = copyW, renderH = copyH;
-    int renderSrcX = srcX, renderSrcY = srcY;
-    int renderDstX = dstX, renderDstY = dstY;
-    if (bs.vpDstW > 0 && bs.vpDstW < copyW) renderW = bs.vpDstW;
-    if (bs.vpDstH > 0 && bs.vpDstH < copyH) renderH = bs.vpDstH;
-    // Damage chooses the destination rebuild region, not which retained source
-    // pixels exist. Replay every source pixel intersecting this frame's region.
-    // 局部合成: 再裁剪到本帧重绘矩形 (R 外复用上帧内容, 不重画)
-    if (!plan.dmg.full &&
-        !IntersectBlitWithDamage(renderSrcX, renderSrcY, renderDstX, renderDstY,
-                                 renderW, renderH,
-                                 plan.dmg.x, plan.dmg.y, plan.dmg.w, plan.dmg.h))
-        return;
-    const bool needsAlphaBlend = bs.shmFormat == 0 && !bs.opaque;
-    for (int y = 0; y < renderH; y++) {
-        const uint8_t* srcRow = bs.pixels->data() +
-            ((renderSrcY + y) * bs.w + renderSrcX) * 4;
-        uint8_t* dstRow = composited.data() +
-            ((renderDstY + y) * plan.rootW + renderDstX) * 4;
-        BlitClipAlpha(dstRow, srcRow, renderW, needsAlphaBlend, PixelBlend::Normal);
-    }
+    int x = layer.x, y = layer.y, w = layer.w, h = layer.h;
+    const bool fullscreen = plan.hasFullscreen && layer.toplevelId == plan.fullscreenId;
+    if (fullscreen)
+        FitMapLayerRect(plan.transform, x - plan.fullscreenX, y - plan.fullscreenY,
+                        layer.w, layer.h, x, y, w, h);
+    BlitViewport(composited.data(), plan.rootW, plan.rootH, *bs.pixels, bs.w, bs.h, layer.sampling,
+                 x, y, w, h, bs.shmFormat == 0 && !bs.opaque,
+                 fullscreen ? PixelBlend::SrcOnly : PixelBlend::Normal,
+                 plan.dmg.full ? 0 : plan.dmg.x, plan.dmg.full ? 0 : plan.dmg.y,
+                 plan.dmg.full ? plan.rootW : plan.dmg.w, plan.dmg.full ? plan.rootH : plan.dmg.h);
 }
 
 void FrameBlitter::BlitWindowSubsurface(const CompositorLayer& layer, int winW, int winH,
@@ -966,10 +916,6 @@ void FrameBlitter::BlitWindowSubsurface(const CompositorLayer& layer, int winW, 
     const auto& sl = *layer.sub;
     size_t expectSz = (size_t)sl.w * sl.h * 4;
     if (sl.pixels.size() < expectSz) return;
-    int srcX = 0, srcY = 0, dstX = 0, dstY = 0, copyW = 0, copyH = 0;
-    if (!ClipBlitToTarget(layer.x, layer.y, sl.w, sl.h, winW, winH,
-                          srcX, srcY, dstX, dstY, copyW, copyH))
-        return;
     // ARGB 的透明性按像素精确判定 (IsFullyOpaqueArgb, 与 desktop 快照路径
     // 同一语义): GL readback 客户区常为 ARGB 格式但 alpha 全 255, 只按格式判
     // 会走 alpha 混合 → 画面发暗/透底。窗口路径无快照阶段, 直接按内容序列号
@@ -983,10 +929,7 @@ void FrameBlitter::BlitWindowSubsurface(const CompositorLayer& layer, int winW, 
         }
         opaque = mut->opaque;
     }
-    const bool needsAlphaBlend = sl.shmFormat == 0 && !opaque;
-    for (int y = 0; y < copyH; y++) {
-        const uint8_t* srcRow = sl.pixels.data() + ((srcY + y) * sl.w + srcX) * 4;
-        uint8_t* dstRow = out.data() + ((dstY + y) * winW + dstX) * 4;
-        BlitClipAlpha(dstRow, srcRow, copyW, needsAlphaBlend, PixelBlend::Normal);
-    }
+    BlitViewport(out.data(), winW, winH, sl.pixels, sl.w, sl.h, layer.sampling,
+                 layer.x, layer.y, layer.w, layer.h, sl.shmFormat == 0 && !opaque,
+                 PixelBlend::Normal, 0, 0, winW, winH);
 }

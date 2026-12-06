@@ -208,19 +208,27 @@ void DirectVulkanContext::DestroyOutput()
     outputSwapchain_ = VK_NULL_HANDLE;
 }
 
-bool DirectVulkanContext::RecreateOutput()
+VkExtent2D DirectVulkanContext::ResolveOutputExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D expected)
+{
+    if (caps.currentExtent.width != UINT32_MAX) return caps.currentExtent;
+    if (!expected.width || !expected.height) return {};
+    return {std::clamp(expected.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+            std::clamp(expected.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
+}
+
+bool DirectVulkanContext::RecreateOutput(VkExtent2D expected)
 {
     if (!config_.outputSurfaceId || !outputReady_)
         return Fail("composite_recreate_input", VK_ERROR_INITIALIZATION_FAILED);
     VkResult result = vkDeviceWaitIdle(device_);
     if (result != VK_SUCCESS) return Fail("composite_recreate_idle", result);
     DestroyOutput();
-    if (!InitializeOutput()) return false;
+    if (!InitializeOutput(expected)) return false;
     ++outputRecreates_;
     return true;
 }
 
-bool DirectVulkanContext::InitializeOutput()
+bool DirectVulkanContext::InitializeOutput(VkExtent2D expected)
 {
     if (!config_.outputSurfaceId) return true;
     if (outputReady_) return true;
@@ -252,13 +260,7 @@ bool DirectVulkanContext::InitializeOutput()
         format.format != VK_FORMAT_B8G8R8A8_UNORM)
         return Fail("composite_rgba_format", VK_ERROR_FORMAT_NOT_SUPPORTED);
     outputFormat_ = format.format;
-    outputExtent_ = caps.currentExtent;
-    if (outputExtent_.width == UINT32_MAX) {
-        outputExtent_.width = std::clamp(320u, caps.minImageExtent.width,
-                                         caps.maxImageExtent.width);
-        outputExtent_.height = std::clamp(240u, caps.minImageExtent.height,
-                                          caps.maxImageExtent.height);
-    }
+    outputExtent_ = ResolveOutputExtent(caps, expected);
     if (!outputExtent_.width || !outputExtent_.height)
         return Fail("composite_extent", VK_ERROR_INITIALIZATION_FAILED);
     uint32_t count = std::max(caps.minImageCount, 2u);

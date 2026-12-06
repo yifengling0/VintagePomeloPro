@@ -10,7 +10,6 @@
 // surface→toplevel 反查与 root 判定经 BindWaylandRefs 注入引用 (见头注释)。
 #include "compositor/toplevel/toplevel_manager.h"
 #include "compositor/input/input_resolver.h"
-#include "proc/wine_process.h"
 
 #include <algorithm>
 #include <chrono>
@@ -106,15 +105,9 @@ void PointerExtras::constr_lock_pointer(wl_client* client, wl_resource*, uint32_
         [](wl_resource* r) { OnConstraintResourceDestroyed(r); });
     // Never activate pointer lock on the Wine desktop shell (explorer.exe):
     // a locked desktop/taskbar surface drops absolute motion and desyncs clicks.
-    pid_t pid = 0;
-    wl_client_get_credentials(client, &pid, nullptr, nullptr);
-    WineProcessEntry process{};
-    const bool isDesktopShell = (QueryProcessSnapshot(pid, &process) && process.desktopShell) ||
-        (self->tmgr_ && self->desktopRootToplevelId_ && *self->desktopRootToplevelId_ != 0 &&
-         self->tmgr_->FindToplevelBySurface(surface) == *self->desktopRootToplevelId_);
-    if (isDesktopShell) {
-        OH_LOG_INFO(LOG_APP, "[PtrExt] LOCK declined on desktopShell surf=%{public}p pid=%{public}d",
-                    static_cast<void*>(surface), static_cast<int>(pid));
+    if (self->tmgr_ && self->desktopRootToplevelId_ && *self->desktopRootToplevelId_ &&
+        self->tmgr_->FindToplevelBySurface(surface) == *self->desktopRootToplevelId_) {
+        OH_LOG_INFO(LOG_APP, "[PtrExt] LOCK declined on desktop root surf=%{public}p", static_cast<void*>(surface));
         return;
     }
     {
@@ -329,6 +322,12 @@ bool PointerExtras::HasRelativePointerForSurface(wl_resource* surface) const {
                        });
 }
 
+bool PointerExtras::HasHostCursorLock(uint32_t toplevelId) const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return lockedWindowId_ != 0 && lockedToplevelId_ == toplevelId &&
+           physicalPointerToplevelId_ == toplevelId && !hostCursorForcedVisible_ && !cursorLockIsShell_;
+}
+
 bool PointerExtras::HasRelativePointer() const {
     std::lock_guard<std::mutex> lk(mutex_);
     return !relativePointers_.empty();
@@ -469,13 +468,13 @@ void PointerExtras::StartCursorLockWorkerLocked() {
                     OH_LOG_WARN(LOG_APP, "[PtrExt] LockCursor win=%{public}d failed ret=%{public}d", id, ret);
                 }
             }
+            bool captured;
             {
                 std::lock_guard<std::mutex> lk(mutex_);
                 if (generation != cursorLockGeneration_) continue;
+                captured = capture && lockedWindowId_ != 0;
             }
-            // Notify on owner changes even when the same host window stays
-            // locked. Lock failure still needs a paired visibility reset.
-            if (cb) cb(requested, tl);
+            if (cb) cb(captured, tl);
             {
                 std::lock_guard<std::mutex> lk(mutex_);
                 if (generation != cursorLockGeneration_) continue;

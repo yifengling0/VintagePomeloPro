@@ -486,6 +486,7 @@ void InputManager::SendPointerEvent(uint32_t tl, int action, double px, double p
             // 保留 enter (PAL2 点菜单依赖); 指针尚未聚焦该 surface 时也必须
             // enter, 否则 button 无焦点投递
             const bool skipEnter = fromMouse
+                && PointerExtras::GetInstance()->HasHostCursorLock(tl)
                 && (!policy_->CompositorRoutesInput() || tl != *desktopRootToplevelId_)
                 && PointerExtras::GetInstance()->HasRelativePointerForSurface(pressTargetSurf)
                 && pressTargetSurf != nullptr

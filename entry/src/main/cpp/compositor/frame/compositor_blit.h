@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdint>
+#include <vector>
+#include "direct_viewport.h"
 
 // 像素合成原语 (双线性缩放 / 单行混合)。纯函数无 wayland/OHOS 依赖 —
 // 独立成文件让宿主机单元测试 (host_tests, make test) 直接编译真实实现。
@@ -32,3 +34,8 @@ void BlitClipAlpha(uint8_t* dstRow, const uint8_t* srcRow, int copyW,
 // 发暗/透底。合成侧统一用它精确判定 (desktop 快照扫描与窗口内 blit 共用,
 // 语义单一实现)。stridePx = 行跨距 (像素数, = 宽或 buffer 跨距), w/h 内容尺寸。
 bool IsFullyOpaqueArgb(const uint8_t* pixels, int stridePx, int w, int h);
+
+void BlitViewport(uint8_t* dst, int rootW, int rootH,
+                  const std::vector<uint8_t>& pixels, int srcW, int srcH, const DirectImageSampling& sampling,
+                  int x, int y, int w, int h, bool alpha, PixelBlend blend,
+                  int clipX, int clipY, int clipW, int clipH);

@@ -125,11 +125,13 @@ struct DirectDesktopCompositor::Impl {
         if (!createImage || !destroyImage || !imageTarget || !createSync ||
             !destroySync || !waitSync || !dupFence) return false;
         static const char* fragment = R"(#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 vUV;
+uniform vec3 uSampleU;
+uniform vec3 uSampleV;
 uniform sampler2D uTex;
 out vec4 oColor;
-void main() { oColor = vec4(texture(uTex, vUV).rgb, 1.0); }
+void main() { oColor = vec4(texture(uTex, vec2(dot(uSampleU, vec3(1, vUV)), dot(uSampleV, vec3(1, vUV)))).rgb, 1.0); }
 )";
         GLuint vs = CompileShader(GL_VERTEX_SHADER, kFullscreenQuadVS);
         GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fragment);
@@ -342,6 +344,8 @@ void main() { oColor = vec4(texture(uTex, vUV).rgb, 1.0); }
         glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void*)8);
         glEnable(GL_SCISSOR_TEST);
         for (auto* layer : ordered) {
+            glUniform3fv(glGetUniformLocation(program, "uSampleU"), 1, layer->layout.sampling.u.data());
+            glUniform3fv(glGetUniformLocation(program, "uSampleV"), 1, layer->layout.sampling.v.data());
             Rect area{layer->layout.x, layer->layout.y, layer->layout.w, layer->layout.h};
             if (layer->layout.fullscreen) {
                 FitRect fullscreen;

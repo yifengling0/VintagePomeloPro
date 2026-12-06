@@ -33,23 +33,31 @@ export class AxisEventGate {
  * are not enough to route input on API 23.
  */
 export class InputEventGate {
-  private lastTouchAt: number = 0;
+  private lastTouchAt: number = Number.NEGATIVE_INFINITY;
+  private lastTouchDevice: number = -1;
   private readonly syntheticMouseGuardMs: number;
 
   constructor(syntheticMouseGuardMs: number = 320) {
     this.syntheticMouseGuardMs = syntheticMouseGuardMs;
   }
 
-  shouldHandleTouch(source: number, sourceTool: number, now: number = Date.now()): boolean {
+  shouldHandleTouch(source: number, sourceTool: number, now: number = Date.now(), deviceId: number = -1): boolean {
     if (source === SOURCE_MOUSE || sourceTool === TOOL_MOUSE || sourceTool === TOOL_TOUCHPAD) return false;
-    this.lastTouchAt = now;
-    return source === SOURCE_TOUCHSCREEN || sourceTool === TOOL_FINGER || sourceTool === TOOL_PEN ||
+    const accepted = source === SOURCE_TOUCHSCREEN || sourceTool === TOOL_FINGER || sourceTool === TOOL_PEN ||
       (source === SOURCE_UNKNOWN && sourceTool === TOOL_UNKNOWN);
+    if (accepted) {
+      this.lastTouchAt = now;
+      this.lastTouchDevice = deviceId;
+    }
+    return accepted;
   }
 
-  shouldHandleMouse(source: number, sourceTool: number, now: number = Date.now()): boolean {
+  shouldHandleMouse(source: number, sourceTool: number, now: number = Date.now(), deviceId: number = -1): boolean {
     if (source === SOURCE_TOUCHSCREEN || sourceTool === TOOL_FINGER || sourceTool === TOOL_PEN) return false;
     if (source === SOURCE_MOUSE || sourceTool === TOOL_MOUSE || sourceTool === TOOL_TOUCHPAD) return true;
+    // A touch and its synthesized mouse callback belong to the same input
+    // device. A separately identified peripheral can move during this window.
+    if (deviceId > 0 && this.lastTouchDevice > 0 && deviceId !== this.lastTouchDevice) return true;
     return now - this.lastTouchAt > this.syntheticMouseGuardMs;
   }
 }

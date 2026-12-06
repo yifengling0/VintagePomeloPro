@@ -265,7 +265,7 @@ struct InputOverlayPage {
   }
 
   private handleDirectTouch(event: TouchEvent): void {
-    if (!this.eventGate.shouldHandleTouch(event.source, event.sourceTool)) return;
+    if (!this.eventGate.shouldHandleTouch(event.source, event.sourceTool, undefined, event.deviceId)) return;
     event.stopPropagation();
     for (let index = 0; index < event.changedTouches.length; index++) {
       const touch = event.changedTouches[index];
@@ -646,7 +646,7 @@ struct InputOverlayPage {
 
   /** VintagePomelo full-screen touchpad: relative cursor, tap click, two-finger right/scroll. */
   private handleTouchpadTouch(event: TouchEvent): void {
-    if (!this.eventGate.shouldHandleTouch(event.source, event.sourceTool)) return;
+    if (!this.eventGate.shouldHandleTouch(event.source, event.sourceTool, undefined, event.deviceId)) return;
     event.stopPropagation();
     this.ensureTouchpadCursor();
     this.showCursorAt(this.cursorX, this.cursorY);
@@ -828,7 +828,7 @@ struct InputOverlayPage {
       hilog.info(0x0000, 'CLICK-PIPE', '[MOUSE-PHASE] overlay action=%{public}d button=%{public}d source=%{public}d tool=%{public}d',
         event.action, event.button, event.source, event.sourceTool);
     }
-    if (!this.eventGate.shouldHandleMouse(event.source, event.sourceTool)) return;
+    if (!this.eventGate.shouldHandleMouse(event.source, event.sourceTool, undefined, event.deviceId)) return;
     event.stopPropagation();
     const source = 'external-mouse';
     // MouseEvent.x/y are component-local too. Using the overlay-window

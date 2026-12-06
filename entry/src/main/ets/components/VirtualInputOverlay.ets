@@ -1368,7 +1368,7 @@ export struct VirtualInputOverlay {
 
   private handleOverlayTouch(event: TouchEvent): void {
     if (this.gamePanel) return;
-    if (!this.pointerEventGate.shouldHandleTouch(event.source, event.sourceTool)) return;
+    if (!this.pointerEventGate.shouldHandleTouch(event.source, event.sourceTool, undefined, event.deviceId)) return;
     if (event.changedTouches.length === 0) return;
     if (!this.hideToolbar && this.handleToolbarOverlayTouch(event)) return;
     if (this.editMode) {
@@ -1506,7 +1506,7 @@ export struct VirtualInputOverlay {
 
   private handleOverlayMouse(event: MouseEvent): void {
     if (this.gamePanel) return;
-    if (!this.pointerEventGate.shouldHandleMouse(event.source, event.sourceTool)) return;
+    if (!this.pointerEventGate.shouldHandleMouse(event.source, event.sourceTool, undefined, event.deviceId)) return;
     if (this.virtualCursorActive) this.virtualCursorActive = false;
     if (!this.hideToolbar && this.handleToolbarOverlayMouse(event)) return;
     if (this.editMode) {
@@ -2171,7 +2171,7 @@ export struct VirtualInputOverlay {
   }
 
   private handleToolbarButtonTouch(event: TouchEvent, action: () => void): void {
-    if (!this.pointerEventGate.shouldHandleTouch(event.source, event.sourceTool)) return;
+    if (!this.pointerEventGate.shouldHandleTouch(event.source, event.sourceTool, undefined, event.deviceId)) return;
     event.stopPropagation();
     this.toolbarAutoHidden = false;
     this.startToolbarAutoHide();
@@ -2180,7 +2180,7 @@ export struct VirtualInputOverlay {
   }
 
   private handleToolbarButtonMouse(event: MouseEvent, action: () => void): void {
-    if (!this.pointerEventGate.shouldHandleMouse(event.source, event.sourceTool)) return;
+    if (!this.pointerEventGate.shouldHandleMouse(event.source, event.sourceTool, undefined, event.deviceId)) return;
     this.virtualCursorActive = false;
     event.stopPropagation();
     this.toolbarAutoHidden = false;

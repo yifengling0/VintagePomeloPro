@@ -1,0 +1,105 @@
+Subject: [PATCH] win32u: preserve the selected fullscreen pixel extent for legacy display queries
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -186,6 +186,25 @@
+ static BOOL simulate_resolution;
+ static BOOL resolution_override_valid;
+ static DEVMODEW resolution_override;
++#ifdef __OHOS__
++/* Protected by display_lock. The caller of CDS_FULLSCREEN owns the pixel mode. */
++static UINT fullscreen_source_id;
++static SIZE fullscreen_pixels;
++
++static void update_fullscreen_pixels( const struct source *source, const DEVMODEW *mode, DWORD flags )
++{
++    DWORD extent = DM_PELSWIDTH | DM_PELSHEIGHT;
++
++    if (source && mode && (flags & CDS_FULLSCREEN) && (mode->dmFields & extent) == extent)
++    {
++        fullscreen_source_id = source->id;
++        fullscreen_pixels.cx = mode->dmPelsWidth;
++        fullscreen_pixels.cy = mode->dmPelsHeight;
++    }
++    else if (!source || fullscreen_source_id == source->id)
++        fullscreen_pixels.cx = fullscreen_pixels.cy = 0;
++}
++#endif
+ BOOL decorated_mode = TRUE;
+ UINT64 thunk_lock_callback = 0;
+ 
+@@ -2666,24 +2685,31 @@
+      * space only; MDT_RAW_DPI / MDT_EFFECTIVE_DPI stay real so the driver keeps
+      * placing windows at the correct raw coordinates */
+     if (type == MDT_DEFAULT && get_resolution_override( &override_mode ))
+-    {
+-        SetRect( &rect, override_mode.dmPosition.x, override_mode.dmPosition.y,
+-                 override_mode.dmPosition.x + override_mode.dmPelsWidth,
+-                 override_mode.dmPosition.y + override_mode.dmPelsHeight );
+-        dpi_from = monitor_get_dpi( monitor, type, &x, &y );
+-        return map_dpi_rect( rect, dpi_from, dpi );
+-    }
+-
+-    SetRectEmpty( &rect );
+-    if (!(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) return rect;
+-    source_get_current_settings( source, &current_mode );
+-
+-    mode = type != MDT_EFFECTIVE_DPI ? &source->physical : &current_mode;
++        mode = &override_mode;
++    else
++    {
++        SetRectEmpty( &rect );
++        if (!(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) return rect;
++        source_get_current_settings( source, &current_mode );
++        mode = type != MDT_EFFECTIVE_DPI ? &source->physical : &current_mode;
++    }
+     SetRect( &rect, mode->dmPosition.x, mode->dmPosition.y,
+              mode->dmPosition.x + mode->dmPelsWidth,
+              mode->dmPosition.y + mode->dmPelsHeight );
+ 
+     dpi_from = monitor_get_dpi( monitor, type, &x, &y );
++#ifdef __OHOS__
++    /* Legacy renderers also use the reported screen width as a surface pitch.
++     * Keep the selected pixel extent, with the monitor origin in caller coordinates. */
++    if (type == MDT_DEFAULT && dpi == USER_DEFAULT_SCREEN_DPI && source->id == fullscreen_source_id &&
++        fullscreen_pixels.cx && mode->dmPelsWidth == fullscreen_pixels.cx && mode->dmPelsHeight == fullscreen_pixels.cy)
++    {
++        rect = map_dpi_rect( rect, dpi_from, dpi );
++        rect.right = rect.left + fullscreen_pixels.cx;
++        rect.bottom = rect.top + fullscreen_pixels.cy;
++        return rect;
++    }
++#endif
+     return map_dpi_rect( rect, dpi_from, dpi );
+ }
+ 
+@@ -4789,6 +4815,10 @@
+         {
+             if (!source_set_current_settings( source, mode ))
+                 WARN( "Failed to write source %u current mode.\n", source->id );
++#ifdef __OHOS__
++            else if (!target || source->id == target->id)
++                update_fullscreen_pixels( source, devmode, flags );
++#endif
+             mode = NEXT_DEVMODEW(mode);
+         }
+     }
+@@ -4829,7 +4859,17 @@
+      * devmode==NULL 清除 override (恢复真实模式)。 */
+     if (simulate_resolution && !(flags & CDS_TEST))
+     {
++#ifdef __OHOS__
++        if (flags & CDS_NORESET) return DISP_CHANGE_SUCCESSFUL;
++        source = find_source( devname );
++        pthread_mutex_lock( &display_lock );
++        update_fullscreen_pixels( source, devmode, flags );
++#endif
+         set_resolution_override( devmode );
++#ifdef __OHOS__
++        pthread_mutex_unlock( &display_lock );
++        if (source) source_release( source );
++#endif
+         return DISP_CHANGE_SUCCESSFUL;
+     }
+ 

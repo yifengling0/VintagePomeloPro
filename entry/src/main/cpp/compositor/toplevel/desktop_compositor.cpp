@@ -315,8 +315,7 @@ std::vector<CompositorLayer> DesktopCompositor::BuildLayerListLocked(int rootW, 
         ResolveSubsurfaceLayerPositionLocked(sl, lx, ly);
         subLayer.x = lx;
         subLayer.y = ly;
-        DirectImageSampling sampling;
-        if (!ComputeSubsurfaceViewport(sl, subLayer.w, subLayer.h, sampling))
+        if (!ComputeSubsurfaceViewport(sl, subLayer.w, subLayer.h, subLayer.sampling))
             subLayer.visible = false;
         subLayer.sub = &sl;
         return subLayer;
@@ -483,6 +482,20 @@ void DesktopCompositor::ClearDirectDesktopContentSizes()
     directDesktopVisibleToplevels_.clear();
 }
 
+static bool ComputeClientViewport(const SurfaceData& client, int imageW, int imageH,
+                                  int& width, int& height, DirectImageSampling& sampling)
+{
+    auto viewport = client.directViewport;
+    // Wine declares the client rectangle in desktop pixels even when the
+    // native swapchain was allocated in DPI-virtualized Win32 pixels.
+    if (viewport.destinationW == -1 && viewport.destinationH == -1 &&
+        client.directWidth > 0 && client.directHeight > 0) {
+        viewport.destinationW = client.directWidth;
+        viewport.destinationH = client.directHeight;
+    }
+    return ComputeDirectViewport(viewport, imageW, imageH, width, height, sampling);
+}
+
 bool DesktopCompositor::SnapshotGpuDesktopScene(const std::vector<GpuDesktopDirectSource>& direct,
                                                GpuDesktopSnapshotCache& cache, GpuDesktopScene& out,
                                                const std::vector<GpuDesktopLayer>& zeroCopy)
@@ -527,16 +540,8 @@ bool DesktopCompositor::SnapshotGpuDesktopScene(const std::vector<GpuDesktopDire
         image.ownerSurfaceKey = key; image.parentToplevel = source.toplevel;
         image.subsurface = true;
         image.x = client->subsurfaceX; image.y = client->subsurfaceY;
-        auto viewport = client->directViewport;
-        // A native Vulkan swapchain may use Win32 logical pixels under DPI
-        // virtualization. Its declared Wayland client bounds are in desktop pixels.
-        if (viewport.destinationW == -1 && viewport.destinationH == -1 &&
-            client->directWidth > 0 && client->directHeight > 0) {
-            viewport.destinationW = client->directWidth;
-            viewport.destinationH = client->directHeight;
-        }
-        if (!ComputeDirectViewport(viewport, source.width, source.height,
-                                   image.w, image.h, image.sampling)) continue;
+        if (!ComputeClientViewport(*client, source.width, source.height, image.w, image.h, image.sampling))
+            continue;
         image.sourceW = source.width; image.sourceH = source.height;
         directDesktopSourceSizes_[key] = {image.w, image.h};
         // The full client, rather than an auxiliary tiny CEF child, determines
@@ -797,9 +802,8 @@ bool DesktopCompositor::GetDirectDesktopLayout(uint32_t pid, uint32_t id,
             tmgr_.FindSurfaceResource(parent->surfaceKey) == client->parentSurface;
         if (!ownToplevel && !ownChild) return reject("surface_owner_mismatch");
         out = {};
-        DirectImageSampling sampling;
         if (ownChild) {
-            if (!ComputeDirectViewport(client->directViewport, imageW, imageH, out.w, out.h, sampling))
+            if (!ComputeClientViewport(*client, imageW, imageH, out.w, out.h, out.sampling))
                 return reject("invalid_viewport");
             const auto offset = ComputePopupOffset(client->subsurfaceX, client->subsurfaceY,
                 parent->committed.contentRect.x, parent->committed.contentRect.y);
@@ -818,7 +822,7 @@ bool DesktopCompositor::GetDirectDesktopLayout(uint32_t pid, uint32_t id,
                 drawable = child;
             }
             if (drawable) {
-                if (!ComputeDirectViewport(drawable->directViewport, imageW, imageH, out.w, out.h, sampling))
+                if (!ComputeClientViewport(*drawable, imageW, imageH, out.w, out.h, out.sampling))
                     return reject("invalid_client_viewport");
                 const auto offset = ComputePopupOffset(drawable->subsurfaceX, drawable->subsurfaceY,
                     client->committed.contentRect.x, client->committed.contentRect.y);
@@ -863,8 +867,7 @@ bool DesktopCompositor::GetDirectDesktopLayout(uint32_t pid, uint32_t id,
     out = {};
     out.x = state->X() + client->subsurfaceX;
     out.y = state->Y() + client->subsurfaceY;
-    DirectImageSampling sampling;
-    if (!ComputeDirectViewport(client->directViewport, imageW, imageH, out.w, out.h, sampling)) return reject("invalid_viewport");
+    if (!ComputeClientViewport(*client, imageW, imageH, out.w, out.h, out.sampling)) return reject("invalid_viewport");
     out.fullscreen = state->IsPresentationFullscreen();
     if (imageW <= 0 || imageH <= 0) return false;
     const auto layers = BuildLayerListLocked(root->Width(), root->Height());
@@ -929,8 +932,8 @@ DesktopCompositor::BuildWindowLayerListLocked(uint32_t toplevelId, int winW, int
         subLayer.toplevelId = toplevelId;
         subLayer.x = sl.localX;
         subLayer.y = sl.localY;
-        subLayer.w = sl.w;
-        subLayer.h = sl.h;
+        if (!ComputeSubsurfaceViewport(sl, subLayer.w, subLayer.h, subLayer.sampling))
+            subLayer.visible = false;
         subLayer.sub = &sl;
         layers.push_back(std::move(subLayer));
     }

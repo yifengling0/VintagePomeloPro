@@ -251,7 +251,7 @@ public:
         if (OH_NativeWindow_GetSurfaceId(window, &surfaceId) != 0 || !surfaceId) return false;
         core_ = std::make_unique<DirectVulkanContext>(DirectVulkanConfig{surfaceId, 2, true, true});
         auto& g = *core_;
-        if (!g.Initialize() || !g.InitializeSubmissions() || !g.InitializeOutput() || !InitializeSampler())
+        if (!g.Initialize() || !g.InitializeSubmissions() || !g.InitializeOutput({uint32_t(std::max(0, width)), uint32_t(std::max(0, height))}) || !InitializeSampler())
             return Fail(g.Stage(), static_cast<VkResult>(g.Error()));
         VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048};
         VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -320,11 +320,11 @@ public:
         timings_.Mark(DesktopPhaseTimings::Slot);
         VkSurfaceCapabilitiesKHR capabilities{};
         if (!Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.PhysicalDevice(), g.OutputSurface(), &capabilities), "scene_surface_caps")) return false;
-        VkExtent2D extent = capabilities.currentExtent;
-        if (extent.width == UINT32_MAX) extent = {static_cast<uint32_t>(expectedW), static_cast<uint32_t>(expectedH)};
+        const VkExtent2D expected{uint32_t(std::max(0, expectedW)), uint32_t(std::max(0, expectedH))};
+        const VkExtent2D extent = DirectVulkanContext::ResolveOutputExtent(capabilities, expected);
         if (!extent.width || !extent.height) return true;
         if (extent.width != g.OutputExtent().width || extent.height != g.OutputExtent().height) {
-            if (!Recreate()) return false;
+            if (!Recreate(expected)) return false;
         }
         timings_.Mark(DesktopPhaseTimings::Surface);
         if (!UpdateSources()) return false;
@@ -371,7 +371,7 @@ public:
         uint32_t outputIndex = 0;
         VkResult result = vkAcquireNextImageKHR(g.Device(), g.OutputSwapchain(), 1'000'000'000ULL,
                                                 g.OutputAcquired(frameIndex_ % 2), VK_NULL_HANDLE, &outputIndex);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR) return Recreate();
+        if (result == VK_ERROR_OUT_OF_DATE_KHR) return Recreate(expected);
         if (result == VK_TIMEOUT || result == VK_NOT_READY) return true;
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return Fail("scene_acquire_output", result);
         timings_.Mark(DesktopPhaseTimings::Acquire);
@@ -553,7 +553,7 @@ public:
                 (unsigned long long)acquireWaits_, (unsigned long long)releaseFences_, (unsigned long long)producerRetired_, (unsigned long long)releaseErrors_,
                 (unsigned long long)imports_, (unsigned long long)reuses_, (unsigned long long)uiUploadBytes_,
                 glSources.size(), (unsigned long long)glDraws_);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || suboptimal) return Recreate();
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || suboptimal) return Recreate(expected);
         return Check(result, "scene_present");
     }
     bool InitializeGamescope(OHNativeWindow* window, int width, int height) {
@@ -822,13 +822,13 @@ private:
         OH_LOG_ERROR(LOG_APP, "stage=%{public}s vk=%{public}d", stage, result); return false;
     }
     bool Check(VkResult result, const char* stage) { return result == VK_SUCCESS || Fail(stage, result); }
-    bool Recreate() {
+    bool Recreate(VkExtent2D expected) {
         auto& g = *core_;
         if (!Check(vkDeviceWaitIdle(g.Device()), "scene_resize_idle")) return false;
         if (pipeline_) vkDestroyPipeline(g.Device(), pipeline_, nullptr);
         pipeline_ = VK_NULL_HANDLE;
         for (auto& frame : frames_) frame.inFlight = false;
-        if (!g.RecreateOutput()) return Fail(g.Stage(), static_cast<VkResult>(g.Error()));
+        if (!g.RecreateOutput(expected)) return Fail(g.Stage(), static_cast<VkResult>(g.Error()));
         if (!CreatePipeline()) return false;
         OH_LOG_INFO(LOG_APP, "output recreated extent=%{public}ux%{public}u", g.OutputExtent().width, g.OutputExtent().height);
         return true;

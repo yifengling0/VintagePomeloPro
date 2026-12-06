@@ -39,7 +39,6 @@ struct BlitSource {
     int x = 0, y = 0;        // toplevel 屏幕位置 (cst->X/Y)
     uint32_t shmFormat = 1;  // 0=ARGB8888 1=XRGB8888
     bool opaque = false;     // sub: 不透明标记
-    int vpDstW = 0, vpDstH = 0;           // sub: viewport 目标尺寸
     bool skip = false;       // 预计算: 本帧不参与合成/快照 (见 Planner 赋值注释)
 };
 

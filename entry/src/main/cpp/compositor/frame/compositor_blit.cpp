@@ -155,3 +155,46 @@ bool IsFullyOpaqueArgb(const uint8_t* pixels, int stridePx, int w, int h)
     }
     return true;
 }
+
+void BlitViewport(uint8_t* dst, int rootW, int rootH,
+                  const std::vector<uint8_t>& pixels, int srcW, int srcH, const DirectImageSampling& sampling,
+                  int x, int y, int w, int h, bool alpha, PixelBlend blend,
+                  int clipX, int clipY, int clipW, int clipH)
+{
+    if (srcW <= 0 || srcH <= 0 || pixels.size() / 4 / srcW < static_cast<size_t>(srcH)) return;
+    const int left = std::max({0, x, clipX}), top = std::max({0, y, clipY});
+    const int64_t right = std::min({int64_t(rootW), int64_t(x) + w, int64_t(clipX) + clipW});
+    const int64_t bottom = std::min({int64_t(rootH), int64_t(y) + h, int64_t(clipY) + clipH});
+    if (right <= left || bottom <= top) return;
+
+    const bool identity = sampling == DirectImageSampling{};
+    if (identity && blend == PixelBlend::SrcOnly) {
+        BlitScaled(dst, rootW, rootH, pixels.data(), srcW, srcW, srcH, x, y, w, h,
+                   alpha, clipX, clipY, clipW, clipH);
+        return;
+    }
+    const int span = static_cast<int>(right - left);
+    const bool directRow = identity && srcW == w && srcH == h;
+    // Reuse a single clipped scanline, including for fractional crops and rotations.
+    static thread_local std::vector<uint8_t> row;
+    if (!directRow) row.resize(size_t(span) * 4);
+    for (int dy = top; dy < bottom; ++dy) {
+        const uint8_t* src;
+        if (directRow) {
+            src = pixels.data() + (size_t(dy - y) * srcW + (left - x)) * 4;
+        } else {
+            const double v = (double(dy) - y + 0.5) / h;
+            for (int i = 0; i < span; ++i) {
+                const double u = (double(left) - x + i + 0.5) / w;
+                const auto texel = [&](const std::array<float, 4>& axis, int size) {
+                    const double pos = (axis[0] + axis[1] * u + axis[2] * v) * size;
+                    return static_cast<int>(std::clamp(pos, 0.0, double(size - 1)));
+                };
+                const size_t offset = size_t(texel(sampling.v, srcH)) * srcW + texel(sampling.u, srcW);
+                std::memcpy(row.data() + size_t(i) * 4, pixels.data() + offset * 4, 4);
+            }
+            src = row.data();
+        }
+        BlitClipAlpha(dst + (size_t(dy) * rootW + left) * 4, src, span, alpha, blend);
+    }
+}

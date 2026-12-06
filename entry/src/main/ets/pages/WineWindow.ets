@@ -106,7 +106,20 @@ struct WineWindow {
   private static readonly SCROLL_STEP_PX: number = 40; // 物理像素/滚动步, winewayland.drv 只处理 discrete
   private scrollLogCounter: number = 0;
 
+  private heldMouseButtons: Set<number> = new Set();
+  private mouseX: number = 0;
+  private mouseY: number = 0;
+  private releaseMouseButtons = (id: number): void => {
+    if (id !== this.toplevelId) return;
+    this.heldMouseButtons.forEach((button: number): void => {
+      testNapi.sendPointerEvent(id, MouseAction.Release, this.mouseX, this.mouseY, button, 0, 0, true);
+    });
+    this.heldMouseButtons.clear();
+    this.mouseLeftActive = false;
+  };
+
   aboutToAppear(): void {
+    WineWindowManager.getInstance().observePointerFocusLoss(this.releaseMouseButtons, true);
     // LocalStorage is passed by the owner before this scene is constructed.
     // 同步设置给 controller: 保证 onSurfaceCreated 拿到正确的 toplevelId
     this.controller.toplevelId = this.toplevelId;
@@ -114,6 +127,8 @@ struct WineWindow {
   }
 
   aboutToDisappear(): void {
+    this.releaseMouseButtons(this.toplevelId);
+    WineWindowManager.getInstance().observePointerFocusLoss(this.releaseMouseButtons, false);
     InputRouter.getInstance().releaseWindowSource(this.toplevelId, 'physical');
     InputOverlayWindowCoordinator.getInstance().releaseSurfaceBounds(this.inputSurface);
   }
@@ -382,7 +397,10 @@ struct WineWindow {
       if (!hovered) WineWindowManager.getInstance().notePointerHoverLeave(this.toplevelId);
     })
     .onMouse((event: MouseEvent) => {
-      if (event.action === MouseAction.Press) HostWindowTasks.getInstance().noteInteraction(this.toplevelId);
+      if (event.action === MouseAction.Press) {
+        HostWindowTasks.getInstance().noteInteraction(this.toplevelId);
+        WineWindowManager.getInstance().refreshFocusOnPointerPress(this.toplevelId);
+      }
       if (this.toplevelId <= 0) return;
       if (event.action === MouseAction.Move && !WineWindowManager.getInstance().isPointerWindowFocused(this.toplevelId)) {
         return;
@@ -432,6 +450,10 @@ struct WineWindow {
       const px = vp2px(event.x);
       const py = vp2px(event.y);
       const btn = mapMouseButton(event.button);
+      this.mouseX = px;
+      this.mouseY = py;
+      if (event.action === MouseAction.Press && btn) this.heldMouseButtons.add(btn);
+      if (event.action === MouseAction.Release && btn && !this.heldMouseButtons.delete(btn)) return;
       if (event.action !== MouseAction.Move) {
         // btn 用十进制: ArkTS hilog 不支持 %{public}x (渲染成乱码 '0x}x',
         // 按键无从辨认) — evdev: left=272 right=273 middle=274

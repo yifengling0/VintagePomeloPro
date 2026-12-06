@@ -1,0 +1,76 @@
+Subject: [PATCH] winewayland: keep pointer focus positioning out of Raw Input
+
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -121,7 +121,12 @@
+     return hwnd;
+ }
+ 
+-static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy)
++/* The process pointer dispatches enter, leave and motion on one Wayland
++ * event queue. The first motion can repeat the position reported by enter. */
++static BOOL pending_enter_motion;
++static wl_fixed_t enter_x, enter_y;
++
++static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy, UINT send_flags)
+ {
+     INPUT input = {0};
+     RECT *window_rect;
+@@ -164,7 +169,7 @@
+           hwnd, wl_fixed_to_double(sx), wl_fixed_to_double(sy),
+           screen.x, screen.y);
+ 
+-    NtUserSendHardwareInput(hwnd, 0, &input, 0);
++    NtUserSendHardwareInput(hwnd, send_flags, &input, 0);
+ }
+ 
+ static void pointer_handle_motion(void *data, struct wl_pointer *wl_pointer,
+@@ -172,10 +177,16 @@
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+ 
++    if (pending_enter_motion)
++    {
++        pending_enter_motion = FALSE;
++        if (sx == enter_x && sy == enter_y) return;
++    }
++
+     /* Ignore absolute motion events if in relative mode. */
+     if (pointer->zwp_relative_pointer_v1) return;
+ 
+-    pointer_handle_motion_internal(sx, sy);
++    pointer_handle_motion_internal(sx, sy, 0);
+ }
+ 
+ static void wayland_set_cursor(HWND hwnd, HCURSOR hcursor, BOOL use_hcursor);
+@@ -210,6 +221,7 @@
+ 
+     TRACE("hwnd=%p\n", hwnd);
+ 
++    pending_enter_motion = FALSE;
+     input_desktop_ready = wayland_sync_input_desktop(hwnd);
+ 
+     pthread_mutex_lock(&pointer->mutex);
+@@ -264,7 +276,12 @@
+     }
+     else
+     {
+-        pointer_handle_motion_internal(sx, sy);
++        /* Place the Windows cursor and deliver legacy mouse messages.
++         * Acquiring surface focus does not produce a hardware delta. */
++        pointer_handle_motion_internal(sx, sy, SEND_HWMSG_NO_RAW);
++        enter_x = sx;
++        enter_y = sy;
++        pending_enter_motion = TRUE;
+     }
+ }
+ 
+@@ -273,6 +290,7 @@
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+ 
++    pending_enter_motion = FALSE;
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+     if (!wl_surface) return;

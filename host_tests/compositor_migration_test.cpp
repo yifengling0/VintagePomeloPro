@@ -59,16 +59,18 @@ struct Scene {
         tm.EnsureToplevelLocked(2).ApplyFullscreen(on);
         comp.MarkDesktopRootDirtyLocked();
     }
-    void sub(int x, int y, int w, int h, uint32_t color, int damageW = 0, bool opaque = true) {
+    void sub(int x, int y, int w, int h, uint32_t color, int damageW = 0, bool opaque = true,
+             int dstW = 0, int dstH = 0) {
         { auto lk = tm.Lock();
         childData.w = w; childData.h = h;
-        childData.vpDstW = w; childData.vpDstH = h;
+        childData.vpDstW = dstW ? dstW : w; childData.vpDstH = dstH ? dstH : h;
         childData.subsurfaceX = x; childData.subsurfaceY = y;
         DesktopCompositor::SubsurfaceLayer s;
         s.surface = &child; s.surfaceKey = 3; s.parentToplevel = 2;
         s.route = policy.RouteForSubsurface(childData.inputRegionEmpty, childData.vpSrcW);
         s.x = s.localX = x; s.y = s.localY = y; s.w = w; s.h = h;
-        s.vpDstW = w; s.vpDstH = h; s.opaque = opaque; s.shmFormat = opaque ? 1 : 0;
+        s.vpDstW = childData.vpDstW; s.vpDstH = childData.vpDstH;
+        s.viewport = childData.directViewport; s.opaque = opaque; s.shmFormat = opaque ? 1 : 0;
         s.dmgW = damageW; s.dmgH = damageW;
         s.shmCommitSerial = ++childData.shmCommitSerial;
         std::vector<uint8_t> p(size_t(w) * h * 4);
@@ -143,6 +145,30 @@ static GpuDesktopLayer DirectLayer(const GpuDesktopScene& scene) {
     return {};
 }
 int main() {
+    for (bool fullscreen : {false, true}) {
+        Scene s(80, 60);
+        s.setWindow(2, 80, 60, 0xff000000);
+        s.childData.inputRegionEmpty = false;
+        s.fullscreen(fullscreen);
+        s.sub(0, 0, 40, 30, 0xff123456, 0, true, 80, 60);
+        CHECK(s.take() && s.pixel(79, 59) == 0xff123456, "2x SHM reaches the far corner");
+        s.sub(0, 0, 40, 30, 0xffabcdef, 1, true, 80, 60);
+        CHECK(s.take() && s.pixel(79, 59) == 0xffabcdef, "2x SHM update repaints full viewport");
+        InputTarget hit;
+        CHECK(s.input.FindInputTargetAt(79, 59, hit) && hit.surface == &s.child &&
+              hit.localX == 79 && hit.localY == 59, "hit uses logical surface coordinates");
+    }
+    {
+        Scene s(80, 60);
+        s.policy = DisplayPolicy{false};
+        s.root = 0;
+        s.setWindow(2, 80, 60, 0xff000000);
+        s.sub(3, 5, 20, 10, 0xff123456, 0, true, 40, 20);
+        CHECK(s.comp.TakeToplevelFrame(2, s.pixels, s.frame), "take managed SHM frame");
+        s.width = s.frame.w; s.height = s.frame.h;
+        CHECK(s.pixel(42, 24) == 0xff123456 && s.pixel(43, 24) == 0xff000000,
+              "managed SHM scales to declared client bounds");
+    }
     { // A translucent GL child must not be replaced by its black parent.
         Scene s(80, 60); s.setWindow(2, 40, 30, 0xff000000); s.fullscreen(true);
         s.sub(0, 0, 40, 30, 0x80800000, 0, false);
@@ -183,6 +209,11 @@ int main() {
             "managed whole-window Direct resolves its own output");
       CHECK(layout.x==4 && layout.y==30 && layout.w==400 && layout.h==300,
             "managed Direct uses client coordinates rather than decorated SHM viewport");
+      s.childData.directWidth = 400;
+      s.childData.directHeight = 300;
+      s.childData.directViewport = {};
+      CHECK(s.comp.GetDirectDesktopLayout(100,2,2,200,150,10,layout,2) &&
+            layout.w == 400 && layout.h == 300, "managed EGL uses declared size for a half-size swapchain");
       CHECK(layout.occluders.empty(),
             "managed client SHM does not occlude its own GPU content");
       s.childData.directViewport.destinationW=200; s.childData.directViewport.destinationH=150;

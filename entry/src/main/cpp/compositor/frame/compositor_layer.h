@@ -75,6 +75,7 @@ struct CompositorLayer {
     // comes from toplevelId; placement, z-order and lifetime belong to this HWND.
     uint32_t externalHostId = 0;
     int x = 0, y = 0, w = 0, h = 0;  // 坐标 (桌面合成: 桌面坐标; 窗口内: 窗口局部坐标)
+    DirectImageSampling sampling; // immutable subsurface surface-to-buffer mapping
     bool fullscreen = false; // Toplevel: 全屏标记
     const SubsurfaceLayer* sub = nullptr;  // Type==Subsurface 时引用原层
 

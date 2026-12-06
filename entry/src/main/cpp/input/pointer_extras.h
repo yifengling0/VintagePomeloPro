@@ -47,6 +47,7 @@ public:
     void SendRelativeMotion(wl_resource* surface, double dx, double dy);
     bool HasRelativePointerForSurface(wl_resource* surface) const;
     bool HasRelativePointer() const;
+    bool HasHostCursorLock(uint32_t toplevelId) const;
 
     // -- Host 光标锁定 (dinput 相对模式的系统侧配套) --
     // wine 创建 relative_pointer 对象 = 游戏进入"隐藏光标无限移动"的相对

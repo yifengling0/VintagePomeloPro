@@ -43,6 +43,7 @@ struct DirectDesktopLayout {
     int x = 0, y = 0, w = 0, h = 0;
     size_t z = 0;
     bool fullscreen = false;
+    DirectImageSampling sampling;
     std::vector<ZeroCopyOccluderRect> occluders;
 };
 
