@@ -469,6 +469,10 @@
       {
         "path": "patches/wine/0106-win32u-fullscreen-mode-pixel-metrics.patch",
         "sha256": "9241f4c4be5af1a8ef1fe71b6485e3b751434eb03d9c1f0355ded879d94eb505"
+      },
+      {
+        "path": "patches/wine/0107-win32u-map-fullscreen-cursor-clip-once.patch",
+        "sha256": "019945ad8c26df8803d8bf3a5f2e052ad1bf5f2f09c53081b846c64e1ae9d0cf"
       }
     ],
     "virglrenderer": [

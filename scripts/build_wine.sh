@@ -384,6 +384,7 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0103-win32u-align-desktop-cursor-
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0104-wow64-bound-extended-address-requirements.patch" "Keep WoW64 extended allocations within guest addresses"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0105-wayland-keep-enter-out-of-raw-input.patch" "Keep Wayland focus positioning out of Raw Input"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0106-win32u-fullscreen-mode-pixel-metrics.patch" "Report the selected fullscreen pixel extent to legacy games"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0107-win32u-map-fullscreen-cursor-clip-once.patch" "Resolve fullscreen cursor clip DPI before mapping"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

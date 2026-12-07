@@ -1,0 +1,95 @@
+Subject: [PATCH] win32u: resolve fullscreen cursor clip DPI before mapping
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2707,34 +2707,30 @@
+ }
+ 
+ #ifdef __OHOS__
+-static RECT map_fullscreen_clip( HWND hwnd, RECT raw_rect, BOOL desktop_client_clip )
++static RECT map_fullscreen_clip( HWND hwnd, RECT rect, UINT dpi, BOOL explicit_clip )
+ {
+     RECT mode_rect;
+     DWORD owner;
+     struct window_rects rects;
+-
+-    if (!hwnd || !get_window_thread( hwnd, &owner ) || owner != GetCurrentProcessId() ||
+-        get_dpi_for_window( hwnd ) != USER_DEFAULT_SCREEN_DPI ||
+-        !get_window_rects( hwnd, COORDS_SCREEN, &rects, USER_DEFAULT_SCREEN_DPI ) ||
+-        !EqualRect( &raw_rect, &rects.client ))
+-        return raw_rect;
+-
+-    /* A simulated modeset reports a 96-DPI client rectangle as the monitor. */
+-    if (get_simulated_display_rect( &mode_rect ) && EqualRect( &raw_rect, &mode_rect ))
+-        return map_rect_virt_to_raw( rects.client, USER_DEFAULT_SCREEN_DPI );
+-
+-    /* In the compositor desktop there is no simulated modeset. Some legacy
+-     * fullscreen games pass their full 96-DPI client rectangle to ClipCursor
+-     * from a per-monitor-aware input thread. Match the client before mapping
+-     * so partial clips retain their requested coordinates. */
+-    if (desktop_client_clip)
+-    {
+-        const char *desktop_mode = getenv( "WINEHUA_DESKTOP_MODE" );
+-
+-        if (desktop_mode && !strcmp( desktop_mode, "1" ))
+-            return map_rect_virt_to_raw( rects.client, USER_DEFAULT_SCREEN_DPI );
+-    }
+-    return raw_rect;
++    const char *desktop_mode;
++
++    /* Match the request in its original coordinates. A partial clip can
++     * equal the 96-DPI client after conversion, so matching it then would
++     * wrongly enlarge the intended clip. */
++    if (dpi != USER_DEFAULT_SCREEN_DPI && hwnd &&
++        get_window_thread( hwnd, &owner ) && owner == GetCurrentProcessId() &&
++        get_dpi_for_window( hwnd ) == USER_DEFAULT_SCREEN_DPI &&
++        get_window_rects( hwnd, COORDS_SCREEN, &rects, USER_DEFAULT_SCREEN_DPI ) &&
++        EqualRect( &rect, &rects.client ))
++    {
++        if (get_simulated_display_rect( &mode_rect ) && EqualRect( &rect, &mode_rect ))
++            dpi = USER_DEFAULT_SCREEN_DPI;
++        else if (explicit_clip && !dpi && (desktop_mode = getenv( "WINEHUA_DESKTOP_MODE" )) &&
++                 !strcmp( desktop_mode, "1" ))
++            dpi = USER_DEFAULT_SCREEN_DPI;
++    }
++
++    return map_rect_virt_to_raw( rect, dpi );
+ }
+ #endif
+ 
+@@ -2766,7 +2762,11 @@
+         ret = get_window_rect( hwnd, &window_rect, get_thread_dpi() );
+     monitor_info = monitor_info_from_window( hwnd, MONITOR_DEFAULTTONEAREST );
+     virtual_rect = get_virtual_screen_rect( get_thread_dpi(), MDT_DEFAULT );
++#ifdef __OHOS__
++    monitor_rect = map_fullscreen_clip( hwnd, monitor_info.rcMonitor, get_thread_dpi(), FALSE );
++#else
+     monitor_rect = map_rect_virt_to_raw( monitor_info.rcMonitor, get_thread_dpi() );
++#endif
+     set_thread_dpi_awareness_context( ctx );
+ 
+     if (!ret || !is_fullscreen( &monitor_info, &window_rect )) return FALSE;
+@@ -2780,9 +2780,6 @@
+         if (is_virtual_desktop()) return FALSE;
+     }
+ 
+-#ifdef __OHOS__
+-    monitor_rect = map_fullscreen_clip( hwnd, monitor_rect, FALSE );
+-#endif
+     TRACE( "win %p clipping fullscreen\n", hwnd );
+ 
+     SERVER_START_REQ( set_cursor )
+@@ -2940,9 +2937,10 @@
+             rect = &full_rect;
+         }
+ 
++#ifdef __OHOS__
++        new_rect = map_fullscreen_clip( foreground, *rect, dpi, TRUE );
++#else
+         new_rect = map_rect_virt_to_raw( *rect, dpi );
+-#ifdef __OHOS__
+-        new_rect = map_fullscreen_clip( foreground, new_rect, !dpi );
+ #endif
+         rect = &new_rect;
+     }
