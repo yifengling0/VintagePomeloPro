@@ -8,5 +8,10 @@
     "patch": "fex-optimize-same-source-shufps.patch",
     "upstreamCommit": "2498816b307ee341e3af9056e19fcdb54e1c3f3a",
     "patchSha256": "b20b9ed9ce955bfa55880a0eb83efb5a59cf4c4de2a4d2a6f5459f0af3112908"
+  },
+  {
+    "patch": "fex-mingw-preserve-all.patch",
+    "upstreamCommit": "c76fccf256a185a2a20008de2578fa5c8dab217f",
+    "patchSha256": "e39987e20333c7ed676bfecaca88086aa51b46d84cd9f267fbccc84417c78932"
   }
 ]
