@@ -1,2 +1,4 @@
 # Unified patch context uses significant spaces and tabs; preserve it verbatim.
 *.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+scripts/patches/fex-stop-tracking-reserve-only-allocations.patch text eol=lf
+scripts/patches/fex-optimize-same-source-shufps.patch text eol=lf

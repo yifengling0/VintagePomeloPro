@@ -83,11 +83,28 @@ with tempfile.TemporaryDirectory(prefix='fex-simd-runtime-') as temporary:
         raise AssertionError('legacy FEX repair accepted for new packaging')
 
     current = json.loads(json.dumps(refreshed))
-    current['repairVersion'] = fex.REPAIR_VERSION
+    current['repairVersion'] = 2
     current['fixes'] = {'smcBlockState': {'upstreamCommit': fex.SMC_COMMIT,
         'patchSha256': digest(fex.SMC_PATCH.read_bytes())}}
     fex.validate(current, lambda name: (directory / name).read_bytes())
+    try:
+        fex.require_current(current)
+    except ValueError as error:
+        assert 'FEX backports are missing' in str(error)
+    else:
+        raise AssertionError('pre-backport FEX receipt accepted for new packaging')
+
+    current['repairVersion'] = fex.REPAIR_VERSION
+    current['backports'] = fex.backports()
+    fex.validate(current, lambda name: (directory / name).read_bytes())
     fex.require_current(current)
+    reordered = {**current, 'backports': current['backports'][::-1]}
+    try:
+        fex.require_current(reordered)
+    except ValueError as error:
+        assert 'FEX backports are missing or have changed' in str(error)
+    else:
+        raise AssertionError('FEX backport order mismatch accepted')
     (directory / fex.RECORD).write_text(json.dumps(current))
     fex.refresh_staged(directory)
     assert json.loads((directory / fex.RECORD).read_text())['fixes'] == current['fixes']

@@ -575,7 +575,7 @@ $(WINE_STAMPS)/wine-$(CONFIG)-$(WINE_ARCH): $(SCRIPTS)/build_wine.sh $(SCRIPTS)/
 # fex → assemble 缺 libarm64ecfex.dll。skip-touch 分支同样不落共享 stamp。
 fex: $(STAMPS)/fex-$(CONFIG)-$(WINE_ARCH)
 
-FEX_BUILD_INPUTS := $(SCRIPTS)/build_fex.sh $(SCRIPTS)/env.sh $(SCRIPTS)/check_fex_build_identity.sh $(SCRIPTS)/fex_simd_runtime.py $(wildcard $(SCRIPTS)/patches/fex-*.patch)
+FEX_BUILD_INPUTS := $(SCRIPTS)/build_fex.sh $(SCRIPTS)/env.sh $(SCRIPTS)/check_fex_build_identity.sh $(SCRIPTS)/fex_simd_runtime.py $(SCRIPTS)/patches/fex-backports.json $(wildcard $(SCRIPTS)/patches/fex-*.patch)
 $(STAMPS)/fex-$(CONFIG)-$(WINE_ARCH): $(FEX_BUILD_INPUTS) FORCE | $(STAMPS)
 	@if [ "$(WINE_ARCH)" = "x86_64" ]; then \
 	    echo "  [fex] skip (x86_64)"; \

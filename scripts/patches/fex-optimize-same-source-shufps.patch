@@ -1,0 +1,17 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+index e8f5e58..e0a8312 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -1859,8 +1859,11 @@ Ref OpDispatchBuilder::SHUFOpImpl(OpcodeArgs, IR::OpSize DstSize, IR::OpSize Ele
+       Shuffle >>= ShiftAmount;
+     }
+   } else {
++    if (Src1 == Src2 && ElementSize == OpSize::i32Bit) {
++      // With matching sources, SHUFPS has the same lane selection as PSHUFD.
++      return Single128Bit4ByteVectorShuffle(Src1, Shuffle);
++    }
+     if (Src1 == Src2 && Shuffle == 0) {
+-      // TODO: We can optimize significantly more shuffles when we know the sources match.
+       // Special case broadcast element 0.
+       return _VDupElement(DstSize, ElementSize, Src1, Shuffle & SelectionMask);
+     }

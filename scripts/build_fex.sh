@@ -404,8 +404,8 @@ for fault_patch_name in fex-pop-memory-precise-stack.patch fex-memory-offset-fau
 done
 
 # The VM overlay is a delta on the complete production series above, including
-# diagnostics, synthetic returns and early initialization guards. Apply it last
-# so the same fixes are neither duplicated nor silently omitted.
+# diagnostics, synthetic returns and early initialization guards. The upstream
+# memory allocation backport below depends on this overlay.
 PATCH="$SCRIPT_DIR/patches/fex-windows-vm-contract.patch"
 if ! patch -d "$FEX_SRC" -p1 -R --dry-run -s < "$PATCH" >/dev/null 2>&1; then
     patch -d "$FEX_SRC" -p1 --dry-run -s < "$PATCH" >/dev/null || \
@@ -413,6 +413,18 @@ if ! patch -d "$FEX_SRC" -p1 -R --dry-run -s < "$PATCH" >/dev/null 2>&1; then
     patch -d "$FEX_SRC" -p1 -s < "$PATCH"
     log "已应用 patch: $(basename "$PATCH")"
 fi
+
+backport_names="$(python3 "$SCRIPT_DIR/fex_simd_runtime.py" list-backports)" || \
+    err "FEX backport lock verification failed"
+while IFS= read -r backport_name; do
+    backport="$SCRIPT_DIR/patches/$backport_name"
+    if ! patch -d "$FEX_SRC" -p1 --force -R --dry-run -s --fuzz=0 < "$backport" >/dev/null 2>&1; then
+        patch -d "$FEX_SRC" -p1 --force --dry-run -s --fuzz=0 < "$backport" >/dev/null || \
+            err "FEX backport cannot be applied: $backport_name"
+        patch -d "$FEX_SRC" -p1 --force -s --fuzz=0 < "$backport"
+        log "Applied patch: $backport_name"
+    fi
+done <<< "$backport_names"
 
 if [ "${FEX_PATCH_CHECK_ONLY:-0}" = 1 ]; then
     log "FEX source overlays verified without compilation"

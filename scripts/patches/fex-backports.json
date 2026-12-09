@@ -1,0 +1,12 @@
+[
+  {
+    "patch": "fex-stop-tracking-reserve-only-allocations.patch",
+    "upstreamCommit": "be66e03d65217f53a7a2e5af46473cc9a79ce3f8",
+    "patchSha256": "94f17f74a5048b01b92dedc569e529f11a12223b87308f50acc19a4c74bba4fa"
+  },
+  {
+    "patch": "fex-optimize-same-source-shufps.patch",
+    "upstreamCommit": "2498816b307ee341e3af9056e19fcdb54e1c3f3a",
+    "patchSha256": "b20b9ed9ce955bfa55880a0eb83efb5a59cf4c4de2a4d2a6f5459f0af3112908"
+  }
+]

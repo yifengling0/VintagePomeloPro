@@ -1,4 +1,4 @@
-"""Record and stage paired FEX correctness repairs without changing other runtime members."""
+"""Record and stage the paired FEX Windows PE modules."""
 import argparse
 import copy
 import hashlib
@@ -11,14 +11,24 @@ from zipfile import ZipFile
 
 # Keep the established filename for existing package readers.
 RECORD = 'fex-simd-zero.json'
-REPAIR_VERSION = 2
+REPAIR_VERSION = 3
 SMC_COMMIT = 'b21c49352ea56f23ececbe3c87f0fc681be8024b'
 SMC_PATCH = Path(__file__).resolve().parent / 'patches/fex-smc-block-state.patch'
+BACKPORT_LOCK = SMC_PATCH.parent / 'fex-backports.json'
 MEMBERS = {'arm64ec': 'bin/aarch64-windows/libarm64ecfex.dll',
            'wow64': 'bin/aarch64-windows/libwow64fex.dll'}
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def backports():
+    patches = json.loads(BACKPORT_LOCK.read_text())
+    for entry in patches:
+        patch = BACKPORT_LOCK.parent / entry['patch']
+        if sha(patch.read_bytes()) != entry['patchSha256']:
+            raise ValueError(f'FEX backport checksum mismatch: {patch.name}')
+    return patches
 
 def pe_kind(data):
     def unpack(fmt, position):
@@ -75,14 +85,22 @@ def pe_kind(data):
             0x8664: 'x64', 0x14c: 'x86'}.get(machine, 'unknown')
 
 def validate(record, read):
-    if record.get('schemaVersion') != 1 or record.get('repairVersion') not in (1, REPAIR_VERSION):
+    if record.get('schemaVersion') != 1 or record.get('repairVersion') not in (1, 2, REPAIR_VERSION):
         raise ValueError('unsupported FEX SIMD repair record')
     if not re.fullmatch('[0-9a-f]{64}', record.get('patchSha256', '')):
         raise ValueError('missing FEX SIMD patch identity')
-    if record['repairVersion'] == REPAIR_VERSION:
+    if record['repairVersion'] >= 2:
         fix = record.get('fixes', {}).get('smcBlockState', {})
         if fix.get('upstreamCommit') != SMC_COMMIT or not re.fullmatch('[0-9a-f]{64}', fix.get('patchSha256', '')):
             raise ValueError('missing FEX SMC block-state repair identity')
+    if record['repairVersion'] == REPAIR_VERSION:
+        entries = record.get('backports')
+        if not isinstance(entries, list) or not entries or any(
+                not isinstance(entry, dict) or not entry.get('patch') or
+                not re.fullmatch('[0-9a-f]{40}', entry.get('upstreamCommit', '')) or
+                not re.fullmatch('[0-9a-f]{64}', entry.get('patchSha256', ''))
+                for entry in entries):
+            raise ValueError('missing FEX backport identities')
     if set(record.get('modules', {})) != set(MEMBERS):
         raise ValueError('incomplete FEX SIMD repair pair')
     for key, name in MEMBERS.items():
@@ -100,16 +118,19 @@ def inputs(build):
             MEMBERS['wow64']: (build / 'fex-pe/Bin/libwow64fex.dll').read_bytes()}
 
 def require_current(record):
-    if record.get('repairVersion') != REPAIR_VERSION:
+    if record.get('repairVersion') == 1:
         raise ValueError('FEX build predates required SMC repair; rebuild FEX before packaging')
     if record.get('fixes', {}).get('smcBlockState', {}).get('patchSha256') != sha(SMC_PATCH.read_bytes()):
         raise ValueError('FEX SMC patch changed; rebuild FEX before packaging')
+    if record.get('repairVersion') != REPAIR_VERSION or record.get('backports') != backports():
+        raise ValueError('FEX backports are missing or have changed; rebuild FEX before packaging')
 
 
 def write_record(build, patch, source_hash):
     data = inputs(build)
     record = {'schemaVersion': 1, 'repairVersion': REPAIR_VERSION, 'sourceHash': source_hash,
               'fixes': {'smcBlockState': {'upstreamCommit': SMC_COMMIT, 'patchSha256': sha(SMC_PATCH.read_bytes())}},
+              'backports': backports(),
               'patchSha256': sha(patch.read_bytes()),
               'modules': {key: {'member': name, 'sha256': sha(data[name])}
                           for key, name in MEMBERS.items()}}
@@ -131,7 +152,7 @@ def refresh_staged(directory):
     # Rebind module hashes after package transforms such as PE symbol stripping.
     record_path = directory / RECORD
     record = json.loads(record_path.read_text())
-    if record.get('schemaVersion') != 1 or record.get('repairVersion') not in (1, REPAIR_VERSION):
+    if record.get('schemaVersion') != 1 or record.get('repairVersion') not in (1, 2, REPAIR_VERSION):
         raise ValueError('unsupported FEX SIMD repair record')
     if set(record.get('modules', {})) != set(MEMBERS):
         raise ValueError('incomplete FEX SIMD repair pair')
@@ -194,13 +215,16 @@ def update_rawfile(build, rawfile):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['record', 'stage', 'refresh-staged', 'update-rawfile'])
+    parser.add_argument('mode', choices=['record', 'stage', 'refresh-staged', 'update-rawfile', 'list-backports'])
     parser.add_argument('--build', type=Path)
     parser.add_argument('--patch', type=Path)
     parser.add_argument('--source-hash', default='detect')
     parser.add_argument('--directory', type=Path)
     args = parser.parse_args()
-    if args.mode == 'record':
+    if args.mode == 'list-backports':
+        for entry in backports():
+            print(entry['patch'])
+    elif args.mode == 'record':
         if args.build is None:
             parser.error('--build is required for record')
         write_record(args.build, args.patch, args.source_hash)
