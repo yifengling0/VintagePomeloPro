@@ -1,6 +1,7 @@
 #include "wine_launch.h"
 #include "wine_exe.h"
 #include "proc/wine_process.h"
+#include "proc/wine_image_policy.h"
 #include "wine_env.h"
 #include "display/display_session.h"
 #include "env_profiles.h"
@@ -294,6 +295,30 @@ static bool CopyFileIfNeeded(const std::string& src, const std::string& dst)
     return ok;
 }
 
+static bool IsNativeWow64Image(const std::string& path)
+{
+    using winehua::spawn::ImageRead16;
+    using winehua::spawn::ImageRead32;
+    FILE* file = fopen(path.c_str(), "rb");
+    if (!file) return false;
+
+    unsigned char dos[84], pe[26];
+    bool native = false;
+    if (fread(dos, 1, sizeof(dos), file) == sizeof(dos) &&
+        ImageRead16(dos) == 0x5a4d &&
+        memcmp(dos + 64, "Wine builtin DLL", 16) &&
+        memcmp(dos + 64, "Wine placeholder DLL", 20)) {
+        const uint32_t offset = ImageRead32(dos + 60);
+        native = offset >= 64 && offset <= 1024 * 1024 &&
+            fseek(file, offset, SEEK_SET) == 0 &&
+            fread(pe, 1, sizeof(pe), file) == sizeof(pe) &&
+            ImageRead32(pe) == 0x4550 && ImageRead16(pe + 4) == 0x14c &&
+            ImageRead16(pe + 20) >= 96 && ImageRead16(pe + 24) == 0x10b;
+    }
+    fclose(file);
+    return native;
+}
+
 static bool EnsureWow64Files(const std::string& binDir, const std::string& prefixDir)
 {
     const std::string srcDir = binDir + "/i386-windows";
@@ -321,7 +346,9 @@ static bool EnsureWow64Files(const std::string& binDir, const std::string& prefi
         total++;
         std::string srcPath = srcDir + "/" + entry->d_name;
         std::string dstPath = dstDir + "/" + entry->d_name;
-        if (CopyFileIfNeeded(srcPath, dstPath)) copied++;
+        // Native PE files installed by Windows packages take precedence over the
+        // bundled fallbacks, as they do during Wine's own prefix update.
+        if (IsNativeWow64Image(dstPath) || CopyFileIfNeeded(srcPath, dstPath)) copied++;
         else failed++;
     }
     closedir(src);

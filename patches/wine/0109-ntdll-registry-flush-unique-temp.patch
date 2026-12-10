@@ -1,0 +1,20 @@
+--- a/dlls/ntdll/unix/registry.c
++++ b/dlls/ntdll/unix/registry.c
+@@ -949,7 +949,7 @@
+ /* save registry branch to Wine regsitry storage file */
+ static NTSTATUS save_registry_branch( char **data )
+ {
+-    static const char temp_fn[] = "savereg.tmp";
++    static const char temp_fn[] = "savereg.XXXXXX";
+     char *file_name, *path = NULL, *tmp = NULL;
+     int file_name_len, path_len, fd;
+     struct stat st;
+@@ -985,7 +985,7 @@
+     }
+     sprintf( tmp, "%s/%s", config_dir, temp_fn );
+ 
+-    if ((fd = open( tmp, O_CREAT | O_EXCL | O_WRONLY, 0666 )) == -1)
++    if ((fd = mkstemp( tmp )) == -1)
+     {
+         ret = errno_to_status( errno );
+         goto done;

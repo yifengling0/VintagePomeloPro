@@ -1,0 +1,77 @@
+--- a/dlls/msi/action.c
++++ b/dlls/msi/action.c
+@@ -7997,6 +7997,15 @@
+     free( reinstall );
+     free( action );
+ 
++    /* The host can stop wineserver without its normal shutdown flush. Persist
++     * committed product registration and shared component state now. */
++    if (rc == ERROR_SUCCESS)
++    {
++        LONG machine_status = RegFlushKey( HKEY_LOCAL_MACHINE );
++        LONG user_status = RegFlushKey( HKEY_CURRENT_USER );
++        if (machine_status || user_status)
++            WARN( "failed to flush installer registry state: %ld, %ld\n", machine_status, user_status );
++    }
+     if (rc == ERROR_SUCCESS && package->need_reboot_at_end)
+         return ERROR_SUCCESS_REBOOT_REQUIRED;
+ 
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -4418,7 +4418,8 @@
+          * Windows 上运行"。只影响 32 位 x86 进程的查询, 64 位进程仍是真实 ARM64。 */
+         if (machine == IMAGE_FILE_MACHINE_I386 && supported_machines[0] != IMAGE_FILE_MACHINE_AMD64)
+         {
+-            len = 2 * sizeof(*machines);
++            /* Two architectures followed by the zero terminator. */
++            len = 3 * sizeof(*machines);
+             if (size < len)
+             {
+                 ret = STATUS_BUFFER_TOO_SMALL;
+--- a/programs/cmd/cmd.rc
++++ b/programs/cmd/cmd.rc
+@@ -389,7 +389,7 @@
+   WCMD_VOLUMEPROMPT, "Volume label (11 characters, <Enter> for none)?"
+   WCMD_ANYKEY,"Press any key to continue... "
+   WCMD_CONSTITLE,"Wine Command Prompt"
+-  WCMD_VERSION,"Microsoft Windows %1!S!\n"
++  WCMD_VERSION,"Microsoft Windows [Version %1!S!]\n"
+   WCMD_MOREPROMPT, "More? "
+   WCMD_LINETOOLONG, "The input line is too long.\n"
+   WCMD_VOLUMELABEL, "Volume in drive %1!c! is %2\n"
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -841,6 +841,25 @@
+         RegCloseKey( key );
+ }
+ 
++/* Make the service profile available while this Wine session is running. */
++static void create_local_service_registry_key(void)
++{
++    SECURITY_ATTRIBUTES attr = {sizeof(attr), NULL, FALSE};
++    HKEY key;
++    LONG status;
++
++    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
++            L"D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KA;;;LS)", SDDL_REVISION_1,
++            &attr.lpSecurityDescriptor, NULL))
++        return;
++
++    status = RegCreateKeyExW( HKEY_USERS, L"S-1-5-19", 0, NULL, REG_OPTION_VOLATILE,
++                             KEY_READ, &attr, &key, NULL );
++    if (!status) RegCloseKey( key );
++    else WINE_WARN( "Failed to create the LocalService registry key: %ld\n", status );
++    LocalFree( attr.lpSecurityDescriptor );
++}
++
+ /* create the ComputerName registry keys */
+ static void create_computer_name_keys(void)
+ {
+@@ -1960,6 +1979,7 @@
+     create_user_shared_data();
+     create_hardware_registry_keys();
+     create_dynamic_registry_keys();
++    create_local_service_registry_key();
+     create_computer_name_keys();
+     wininit();
+     pendingRename();
