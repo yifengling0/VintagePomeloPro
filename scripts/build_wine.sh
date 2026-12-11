@@ -387,6 +387,7 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0106-win32u-fullscreen-mode-pixel
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0107-win32u-map-fullscreen-cursor-clip-once.patch" "Resolve fullscreen cursor clip DPI before mapping"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0108-windows-installer-compatibility.patch" "Match installer version, profile and WoW64 architecture queries"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0109-ntdll-registry-flush-unique-temp.patch" "Allow registry flush to recover after interrupted writes"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0110-winegstreamer-disable-d3d11-aware-by-default.patch" "Keep CPU winegstreamer MFTs out of unsupported D3D11 shared-texture paths by default"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

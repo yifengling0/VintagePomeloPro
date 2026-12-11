@@ -1,0 +1,56 @@
+--- a/dlls/winegstreamer/gst_private.h
++++ b/dlls/winegstreamer/gst_private.h
+@@ -27,6 +27,8 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ #define COBJMACROS
+ #include "dshow.h"
+@@ -191,4 +193,22 @@
+ 
+ extern const GUID MFAudioFormat_RAW_AAC;
+ 
++/* Wine's GStreamer video transforms decode and convert on the CPU.
++ * Advertising MF_SA_D3D11_AWARE triggers multi-device shared-texture
++ * paths (D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX / IDXGIKeyedMutex) in
++ * consumers such as Unreal Engine ElectraPlayer and WmfMedia that are
++ * unsupported on OHOS Venus and DXVK Legacy. Default to software buffers
++ * unless explicitly opted in, and always keep FALSE when DXGI device
++ * managers are disabled. */
++static inline BOOL wg_mft_d3d11_aware(void)
++{
++    const char *env;
++
++    if ((env = getenv("WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER")) && env[0] != '\0')
++        return FALSE;
++    if ((env = getenv("WINEHUA_MF_D3D11_AWARE")) && !strcmp(env, "1"))
++        return TRUE;
++    return FALSE;
++}
++
+ #endif /* __GST_PRIVATE_INCLUDED__ */
+--- a/dlls/winegstreamer/video_decoder.c
++++ b/dlls/winegstreamer/video_decoder.c
+@@ -1680,7 +1680,7 @@
+         goto failed;
+     if (FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_LOW_LATENCY, FALSE))
+             || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D_AWARE, TRUE))
+-            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, TRUE))
++            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, wg_mft_d3d11_aware()))
+             || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes,
+                     &MFT_DECODER_EXPOSE_OUTPUT_TYPES_IN_NATIVE_ORDER, FALSE)))
+         goto failed;
+--- a/dlls/winegstreamer/video_processor.c
++++ b/dlls/winegstreamer/video_processor.c
+@@ -1151,7 +1151,7 @@
+ 
+     if (FAILED(hr = MFCreateAttributes(&impl->attributes, 0)))
+         goto failed;
+-    if (FAILED(hr = IMFAttributes_SetUINT32(impl->attributes, &MF_SA_D3D11_AWARE, TRUE)))
++    if (FAILED(hr = IMFAttributes_SetUINT32(impl->attributes, &MF_SA_D3D11_AWARE, wg_mft_d3d11_aware())))
+         goto failed;
+     /* native only has MF_SA_D3D_AWARE on Win7, but it is useful to have in mfreadwrite */
+     if (FAILED(hr = IMFAttributes_SetUINT32(impl->attributes, &MF_SA_D3D_AWARE, TRUE)))

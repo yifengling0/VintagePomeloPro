@@ -473,6 +473,18 @@
       {
         "path": "patches/wine/0107-win32u-map-fullscreen-cursor-clip-once.patch",
         "sha256": "019945ad8c26df8803d8bf3a5f2e052ad1bf5f2f09c53081b846c64e1ae9d0cf"
+      },
+      {
+        "path": "patches/wine/0108-windows-installer-compatibility.patch",
+        "sha256": "eae6ac3ec0f890b7b2d8e0c0dfe23a1add3c639f07177a7eb001d41084b9cf06"
+      },
+      {
+        "path": "patches/wine/0109-ntdll-registry-flush-unique-temp.patch",
+        "sha256": "4af4e3245962e62f1f80b7429b7cd7c2c5477b0a0f412c17c1f42e02d430c427"
+      },
+      {
+        "path": "patches/wine/0110-winegstreamer-disable-d3d11-aware-by-default.patch",
+        "sha256": "4ce8b0fa5f502088cfd490b69e720b0391ebb711c8dea9433c234109cf751912"
       }
     ],
     "virglrenderer": [
