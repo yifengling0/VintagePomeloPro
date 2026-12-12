@@ -185,6 +185,7 @@ static bool EnsureExternalPePrefixSkeleton(const std::string& binDir,
         "/drive_c/windows/system32/spool",
         "/drive_c/windows/system32/tasks",
         "/drive_c/windows/temp",
+        "/drive_c/windows/fonts",
     };
 
     bool ok = true;
@@ -206,6 +207,49 @@ static bool EnsureExternalPePrefixSkeleton(const std::string& binDir,
     OH_LOG_WARN(LOG_APP, "[Launch-Async] external-PE prefix skeleton %{public}s",
                 ok ? "ready" : "failed");
     return ok;
+}
+
+// OHOS filesystem is case-sensitive. Wine and Win32 GDI look up
+// drive_c/windows/fonts in lowercase, whereas wineboot/Windows installers may
+// materialize uppercase "Fonts". Pre-creating lowercase "fonts" and merging any
+// uppercase "Fonts" prevents first-boot font enumeration failures (e.g. Steam
+// Win32Font.cpp crashes on brand-new prefixes).
+static void NormalizePrefixFontsDir(const std::string& prefixDir)
+{
+    const std::string winDir = prefixDir + "/drive_c/windows";
+    if (!DirExists(winDir.c_str())) return;
+    const std::string lower = winDir + "/fonts";
+    const std::string upper = winDir + "/Fonts";
+    const bool hasLower = DirExists(lower.c_str());
+    const bool hasUpper = DirExists(upper.c_str());
+    if (hasUpper && !hasLower) {
+        if (rename(upper.c_str(), lower.c_str()) == 0) {
+            OH_LOG_INFO(LOG_APP, "[Launch-Async] normalized prefix Fonts -> fonts");
+            return;
+        }
+        OH_LOG_WARN(LOG_APP, "[Launch-Async] rename Fonts -> fonts failed: %{public}s", strerror(errno));
+    }
+    EnsureDir(lower, 0777);
+    if (!hasUpper) return;
+    DIR* dir = opendir(upper.c_str());
+    if (!dir) return;
+    while (struct dirent* entry = readdir(dir)) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        const std::string src = upper + "/" + entry->d_name;
+        const std::string dst = lower + "/" + entry->d_name;
+        struct stat st;
+        if (stat(dst.c_str(), &st) != 0) {
+            if (rename(src.c_str(), dst.c_str()) != 0) {
+                OH_LOG_WARN(LOG_APP, "[Launch-Async] move font entry %{public}s failed: %{public}s",
+                            entry->d_name, strerror(errno));
+            }
+        } else {
+            unlink(src.c_str());
+        }
+    }
+    closedir(dir);
+    rmdir(upper.c_str());
+    OH_LOG_INFO(LOG_APP, "[Launch-Async] merged prefix Fonts into lowercase fonts");
 }
 
 static bool HasRuntimeFileExtension(const char* name)
@@ -447,6 +491,7 @@ static bool LaunchPadMode(LaunchParams* p, int audioBootstrapFd) {
         EmitLaunchState(p, "state:failed:wineboot");
         return false;
     }
+    NormalizePrefixFontsDir(p->prefixDir);
 
     if (!LaunchCurrent(p)) return false;
     // -- broker 先于 wineserver 启动 (重构第 5 步) --
@@ -596,6 +641,7 @@ static bool LaunchPadMode(LaunchParams* p, int audioBootstrapFd) {
             return false;
         }
         OH_LOG_WARN(LOG_APP, "[Launch-Async] wineboot durable completion verified");
+        NormalizePrefixFontsDir(p->prefixDir);
         unlink(winebootStatus.c_str());
         unlink(initMarker.c_str());
         ws->SetDesktopRootRecognitionEnabled(true);
@@ -642,6 +688,7 @@ static bool LaunchPadMode(LaunchParams* p, int audioBootstrapFd) {
             return false;
         }
         OH_LOG_WARN(LOG_APP, "[Launch-Async] wineboot --init done (authoritative exit)");
+        NormalizePrefixFontsDir(p->prefixDir);
         // wineboot 已退出: 若它因 wineserver 死亡而失败, 后续 explorer/ready 全是空转。
         // 判定用"wineserver socket 就绪"而非 GetWineserverPid() 存活: 热重启时旧
         // wineserver 可能仍存活 (wine 单实例, 新 spawn 的 wineserver 连接旧实例后

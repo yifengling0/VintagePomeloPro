@@ -28,7 +28,7 @@ if [ "${1:-}" = --pe-modules ]; then
     shift
     for module in "$@"; do
         case "$module" in
-            wined3d|d3d9) ;;
+            wined3d|d3d9|uiautomationcore) ;;
             *) echo "unsupported PE module: $module" >&2; exit 1 ;;
         esac
         WINE_PE_MODULES="${WINE_PE_MODULES:+$WINE_PE_MODULES }$module"
@@ -100,6 +100,25 @@ ensure_wine_patch() {
                 patch -d "$audio_proof" -p1 --batch --force --dry-run -R < "$patch_file" >/dev/null 2>&1
             ); then
                 log "$description already applied below audio format contract"
+                return
+            fi
+        fi
+        # 0111 expands the I386 condition directly above 0108's system.c hunk.
+        # Prove both overlays on a disposable copy before declaring 0108 absent.
+        if [ "${patch_file##*/}" = 0108-windows-installer-compatibility.patch ]; then
+            if (
+                arch_proof=$(mktemp -d -t wine-arch-proof-XXXXXXXX)
+                trap 'rm -rf -- "$arch_proof"' EXIT
+                mkdir -p "$arch_proof/dlls/msi" "$arch_proof/dlls/ntdll/unix" "$arch_proof/programs/cmd" "$arch_proof/programs/wineboot"
+                cp "$WINE_SRC/dlls/msi/action.c" "$arch_proof/dlls/msi/action.c"
+                cp "$WINE_SRC/dlls/ntdll/unix/system.c" "$arch_proof/dlls/ntdll/unix/system.c"
+                cp "$WINE_SRC/programs/cmd/cmd.rc" "$arch_proof/programs/cmd/cmd.rc"
+                cp "$WINE_SRC/programs/wineboot/wineboot.c" "$arch_proof/programs/wineboot/wineboot.c"
+                patch -d "$arch_proof" -p1 --batch --force -R \
+                    < "${patch_file%/*}/0111-ntdll-amd64-processor-architectures.patch" >/dev/null 2>&1 &&
+                patch -d "$arch_proof" -p1 --batch --force --dry-run -R < "$patch_file" >/dev/null 2>&1
+            ); then
+                log "$description already applied below AMD64 processor architecture reporting"
                 return
             fi
         fi
@@ -388,6 +407,8 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0107-win32u-map-fullscreen-cursor
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0108-windows-installer-compatibility.patch" "Match installer version, profile and WoW64 architecture queries"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0109-ntdll-registry-flush-unique-temp.patch" "Allow registry flush to recover after interrupted writes"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0110-winegstreamer-disable-d3d11-aware-by-default.patch" "Keep CPU winegstreamer MFTs out of unsupported D3D11 shared-texture paths by default"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0111-ntdll-amd64-processor-architectures.patch" "Report AMD64 native machine to AMD64 guest processes on ARM64EC"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0112-uiautomationcore-disconnect-all-providers.patch" "Export and implement UiaDisconnectAllProviders in uiautomationcore"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

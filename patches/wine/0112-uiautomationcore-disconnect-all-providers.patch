@@ -1,0 +1,94 @@
+From: VintagePomeloPro
+Subject: [PATCH] uiautomationcore: implement UiaDisconnectAllProviders
+
+Games such as Yu-Gi-Oh! Master Duel delay-load and invoke
+UIAutomationCore.dll!UiaDisconnectAllProviders during focus/shutdown
+teardown. Previously the export was commented out in uiautomationcore.spec,
+causing ntdll delay-load resolution to abort the process with
+EXCEPTION_WINE_STUB.
+
+Export and implement UiaDisconnectAllProviders by disconnecting every
+active node tracked on the provider thread and cleaning up the runtime ID
+map under provider_thread_cs.
+
+--- a/dlls/uiautomationcore/uia_provider.c
++++ b/dlls/uiautomationcore/uia_provider.c
+@@ -2059,6 +2059,41 @@
+     LeaveCriticalSection(&provider_thread_cs);
+ }
+ 
++static void uia_provider_thread_disconnect_all_nodes(void)
++{
++    EnterCriticalSection(&provider_thread_cs);
++
++    /* Provider thread hasn't been started, no nodes to disconnect. */
++    if (!provider_thread.ref)
++        goto exit;
++
++    while (!list_empty(&provider_thread.nodes_list))
++    {
++        struct list *cursor = list_head(&provider_thread.nodes_list);
++        struct uia_node *node_data = LIST_ENTRY(cursor, struct uia_node, prov_thread_list_entry);
++
++        list_remove(&node_data->prov_thread_list_entry);
++        list_init(&node_data->prov_thread_list_entry);
++        if (!list_empty(&node_data->node_map_list_entry))
++        {
++            list_remove(&node_data->node_map_list_entry);
++            list_init(&node_data->node_map_list_entry);
++            if (node_data->map && list_empty(&node_data->map->nodes_list))
++            {
++                rb_remove(&provider_thread.node_map, &node_data->map->entry);
++                SafeArrayDestroy(node_data->map->runtime_id);
++                free(node_data->map);
++            }
++            node_data->map = NULL;
++        }
++
++        IWineUiaNode_disconnect(&node_data->IWineUiaNode_iface);
++    }
++
++exit:
++    LeaveCriticalSection(&provider_thread_cs);
++}
++
+ static HRESULT uia_provider_thread_add_node(HUIANODE node, SAFEARRAY *rt_id)
+ {
+     struct uia_node *node_data = impl_from_IWineUiaNode((IWineUiaNode *)node);
+@@ -2338,3 +2373,15 @@
+ 
+     return S_OK;
+ }
++
++/***********************************************************************
++ *          UiaDisconnectAllProviders (uiautomationcore.@)
++ */
++HRESULT WINAPI UiaDisconnectAllProviders(void)
++{
++    TRACE("()\n");
++
++    uia_provider_thread_disconnect_all_nodes();
++
++    return S_OK;
++}
+--- a/dlls/uiautomationcore/uiautomationcore.spec
++++ b/dlls/uiautomationcore/uiautomationcore.spec
+@@ -55,7 +55,7 @@
+ @ stub TransformPattern_Rotate
+ @ stdcall UiaAddEvent(ptr long ptr long ptr long ptr ptr)
+ @ stdcall UiaClientsAreListening()
+-#@ stub UiaDisconnectAllProviders
++@ stdcall UiaDisconnectAllProviders()
+ @ stdcall UiaDisconnectProvider(ptr)
+ @ stdcall UiaEventAddWindow(ptr long)
+ @ stdcall UiaEventRemoveWindow(ptr long)
+--- a/include/uiautomationcoreapi.h
++++ b/include/uiautomationcoreapi.h
+@@ -547,6 +547,7 @@
+ HRESULT WINAPI UiaGetRootNode(HUIANODE *huianode);
+ HRESULT WINAPI UiaNodeFromFocus(struct UiaCacheRequest *cache_req, SAFEARRAY **out_req, BSTR *tree_struct);
+ HRESULT WINAPI UiaDisconnectProvider(IRawElementProviderSimple *elprov);
++HRESULT WINAPI UiaDisconnectAllProviders(void);
+ HRESULT WINAPI UiaGetUpdatedCache(HUIANODE huianode, struct UiaCacheRequest *cache_req, enum NormalizeState normalize_state,
+         struct UiaCondition *normalize_cond, SAFEARRAY **out_req, BSTR *tree_struct);
+ HRESULT WINAPI UiaNavigate(HUIANODE huianode, enum NavigateDirection dir, struct UiaCondition *nav_condition,

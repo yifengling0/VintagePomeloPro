@@ -485,6 +485,14 @@
       {
         "path": "patches/wine/0110-winegstreamer-disable-d3d11-aware-by-default.patch",
         "sha256": "4ce8b0fa5f502088cfd490b69e720b0391ebb711c8dea9433c234109cf751912"
+      },
+      {
+        "path": "patches/wine/0111-ntdll-amd64-processor-architectures.patch",
+        "sha256": "7faad416894e68addd22b4e5ce769dbdbb9b139859e1fa26445ca4203e5129db"
+      },
+      {
+        "path": "patches/wine/0112-uiautomationcore-disconnect-all-providers.patch",
+        "sha256": "fbde31b2e2ec02aff32fb7a358d88681773598f451f1701ae0a3f2f71a0c74db"
       }
     ],
     "virglrenderer": [

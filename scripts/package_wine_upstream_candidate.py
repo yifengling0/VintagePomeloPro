@@ -172,11 +172,13 @@ def main():
                 else:changes[name]=dest
                 provenance[name]=dict(buildPath=str(path.relative_to(ROOT)),buildSha256=file_sha(path),sha256=file_sha(dest),bytes=dest.stat().st_size)
             # Apply exactly the product font substitution block to the newly generated INF.
-            assembly=(ROOT/'scripts/assemble.sh').read_text()
+            assembly=(ROOT/'scripts/assemble.sh').read_text(encoding='utf-8')
             block=assembly.split("sed_i '/^\\[MCI\\]$/i\\\n",1)[1].split("' \"$wine_data/share/wine/wine.inf\"",1)[0].replace('\\\n','\n')
             inf=changes['share/wine/wine.inf'].read_bytes()
             if inf.count(b'[MCI]')!=1:raise ValueError('Wine INF layout changed')
-            inf=inf.replace(b'[MCI]',block.encode()+b'\n[MCI]')
+            inf=inf.replace(b'[MCI]',block.encode('utf-8')+b'\n[MCI]')
+            if not inf.startswith(b'\xef\xbb\xbf'):
+                inf=b'\xef\xbb\xbf'+inf
             def read(name):
                 value=changes.get(name)
                 return value if isinstance(value,bytes) else value.read_bytes() if value is not None else runtime.read(name)

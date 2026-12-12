@@ -384,29 +384,36 @@ function ensureDirectory(path: string): void {
 // CreateFont() a packed face (萝莉体) get a random /system/fonts fallback.
 const WINE_WINDOWS_DIR = PREFIX_DIR + '/drive_c/windows';
 const WINE_FONTS_DIR = WINE_WINDOWS_DIR + '/fonts';
-const WINE_FONTS_DIR_LEGACY = WINE_WINDOWS_DIR + '/Fonts';
 
-function ensureWineFontsDirectory(): void {
-  if (!pathExists(WINE_WINDOWS_DIR)) return;
-  const hasLower = pathExists(WINE_FONTS_DIR);
-  const hasUpper = pathExists(WINE_FONTS_DIR_LEGACY);
+function ensureWineFontsDirectory(prefixDirectory: string = PREFIX_DIR): void {
+  const winDir = prefixDirectory + '/drive_c/windows';
+  if (!pathExists(winDir)) return;
+  const fontsDir = winDir + '/fonts';
+  const fontsDirLegacy = winDir + '/Fonts';
+  const hasLower = pathExists(fontsDir);
+  const hasUpper = pathExists(fontsDirLegacy);
   if (hasUpper && !hasLower) {
-    fs.renameSync(WINE_FONTS_DIR_LEGACY, WINE_FONTS_DIR);
+    fs.renameSync(fontsDirLegacy, fontsDir);
     hilog.info(DOMAIN, TAG, 'renamed C:\\windows\\Fonts to fonts for case-sensitive Wine lookup');
     return;
   }
-  if (!hasUpper || !hasLower) return;
-  const names = fs.listFileSync(WINE_FONTS_DIR_LEGACY);
+  if (!hasUpper) {
+    if (!hasLower) {
+      fs.mkdirSync(fontsDir, true);
+    }
+    return;
+  }
+  const names = fs.listFileSync(fontsDirLegacy);
   for (let i = 0; i < names.length; i++) {
-    const src = WINE_FONTS_DIR_LEGACY + '/' + names[i];
-    const dst = WINE_FONTS_DIR + '/' + names[i];
+    const src = fontsDirLegacy + '/' + names[i];
+    const dst = fontsDir + '/' + names[i];
     if (!pathExists(dst)) {
       fs.renameSync(src, dst);
     } else {
       try { fs.unlinkSync(src); } catch (_) {}
     }
   }
-  try { fs.rmdirSync(WINE_FONTS_DIR_LEGACY); } catch (_) {}
+  try { fs.rmdirSync(fontsDirLegacy); } catch (_) {}
   hilog.info(DOMAIN, TAG, 'merged legacy C:\\windows\\Fonts into fonts');
 }
 
@@ -1584,6 +1591,14 @@ export class WineEngineService {
 
   private completeStartup(): void {
     this.captureInitializationDiagnostic();
+    try {
+      const activePrefix = this.activePrefixMode === 'clean' ?
+        FILES_BASE + '/containers/clean/prefix' : PREFIX_DIR;
+      ensureWineFontsDirectory(activePrefix);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'post-startup Wine fonts directory normalization failed: %{public}s',
+        JSON.stringify(error));
+    }
     if (this.prefixRefreshRequired) {
       const marker = this.activePrefixMode === 'clean' ?
         FILES_BASE + '/containers/clean/prefix/.winehua-prefix-runtime-version' : PREFIX_RUNTIME_VERSION_MARKER;

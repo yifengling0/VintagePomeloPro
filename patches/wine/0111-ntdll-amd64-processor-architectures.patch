@@ -1,0 +1,59 @@
+From: VintagePomeloPro
+Subject: [PATCH] ntdll: report AMD64 native machine to AMD64 processes on ARM64EC
+
+32-bit x86 processes (including Steam and WiX Burn installers such as
+VC_redist.*.exe) already observe native_machine = IMAGE_FILE_MACHINE_AMD64
+in SystemSupportedProcessorArchitectures. 64-bit x86-64 processes running
+under ARM64EC/FEX previously still observed IMAGE_FILE_MACHINE_ARM64,
+causing UE5 BootstrapPackagedGame (IsWow64Process2) to demand the ARM64
+Visual C++ runtime and launch vc_redist.arm64.exe, whose 32-bit Burn
+bootstrapper and MSI platform validation then reject the package with
+ERROR_INSTALL_PLATFORM_UNSUPPORTED (1633).
+
+Report IMAGE_FILE_MACHINE_AMD64 consistently for both I386 and AMD64
+guest processes while preserving real host architectures for native
+ARM64 processes and process == NULL queries (wineboot, rundll32, regsvr32).
+
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -4408,15 +4408,15 @@
+             if (ret) return ret;
+         }
+ 
+-        /* WineHua: 32 位 (WOW64) 进程视角下把 native machine 呈现为 AMD64。
+-         * NtWow64GetNativeSystemInformation 早已对 x86 进程把 SystemCpuInformation
+-         * 报成 AMD64 (GetNativeSystemInfo 因此返回 AMD64), 但这里没有跟着改, 于是
+-         * RtlWow64GetProcessMachines 仍旧返回宿主机 ARM64, 直接导致
+-         * IsWow64Process2().native_machine = ARM64 且 PROCESSOR_ARCHITEW6432=ARM64。
+-         * Steam 客户端据此把环境判定为 32-bit Windows: 只拉 32 位 CEF
+-         * (bin/cef/cef.win7/steamwebhelper.exe) 并显示 "Steam 不再支持在 32-bit
+-         * Windows 上运行"。只影响 32 位 x86 进程的查询, 64 位进程仍是真实 ARM64。 */
+-        if (machine == IMAGE_FILE_MACHINE_I386 && supported_machines[0] != IMAGE_FILE_MACHINE_AMD64)
++        /* WineHua: 对 x86 (I386) 与 x64 (AMD64/ARM64EC) 客户进程统一把 native
++         * machine 呈现为 AMD64, 与 GetSystemInfo/GetNativeSystemInfo/
++         * PROCESSOR_ARCHITECTURE 一致: 既避免 Steam 误判为 32-bit Windows,
++         * 也避免 UE5 BootstrapPackagedGame 等 x64 程序通过 IsWow64Process2
++         * 误判为 ARM64 宿主而去拉起 vc_redist.arm64.exe (32 位 Burn 与 MSI
++         * 侧看到 AMD64 会以 1633 拒装)。process==NULL 与原生 ARM64 进程仍返回
++         * 真实宿主机架构列表。 */
++        if ((machine == IMAGE_FILE_MACHINE_I386 || machine == IMAGE_FILE_MACHINE_AMD64) &&
++            supported_machines[0] != IMAGE_FILE_MACHINE_AMD64)
+         {
+             /* Two architectures followed by the zero terminator. */
+             len = 3 * sizeof(*machines);
+@@ -4431,12 +4431,12 @@
+             machines[0].UserMode = 1;
+             machines[0].KernelMode = 1;
+             machines[0].Native = 1;
+-            machines[0].Process = 0;
++            machines[0].Process = (machine == IMAGE_FILE_MACHINE_AMD64);
+             machines[0].WoW64Container = 0;
+-            /* wow64 container: 当前 32 位进程本身 */
++            /* wow64 container: 32 位 x86 */
+             machines[1].Machine = IMAGE_FILE_MACHINE_I386;
+             machines[1].UserMode = 1;
+-            machines[1].Process = 1;
++            machines[1].Process = (machine == IMAGE_FILE_MACHINE_I386);
+             machines[1].WoW64Container = 1;
+             ret = STATUS_SUCCESS;
+             break;
