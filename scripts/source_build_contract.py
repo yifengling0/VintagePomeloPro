@@ -31,6 +31,9 @@ CMAKE_MODULES = {'libs/arm64-v8a/' + name + '.so' for name in (
     'libentry', 'libwine_child', 'libgamescope_child', 'libvpp_harmony_wine_fg',
     'libsteamdecompress', 'libwinehua_native_memory_probe',
     'libxwayland_child', 'libxclient_child', 'libxim_server_child', 'libdisplay_route_napi')}
+GAMESCOPE_RUNTIME = {'libs/arm64-v8a/' + name for name in (
+    'libgamescope_core.so', 'libXdamage.so.1', 'libXRes.so.1',
+    'libXtst.so.6', 'libXmuu.so.1')}
 
 
 def sha(data):
@@ -79,7 +82,7 @@ def required_members():
     for profile, pin in texture['runtimes'].items():
         payload.update('dxvk/' + profile + '/' + name for name in pin['files'])
     # Venus is checked as ELF separately, with exact nested/top-level pairing.
-    return set(core['libraries']) | CMAKE_MODULES, payload
+    return set(core['libraries']) | CMAKE_MODULES | GAMESCOPE_RUNTIME, payload
 
 
 def verify_native_targets(names):

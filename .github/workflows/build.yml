@@ -92,7 +92,7 @@ jobs:
     name: make NATIVE_ARCH=arm64-v8a hap-unsigned
     needs: [source-checks, membership-checks]
     runs-on: ubuntu-26.04
-    timeout-minutes: 180
+    timeout-minutes: 210
     outputs:
       source_sha: ${{ steps.source.outputs.commit }}
 
@@ -385,6 +385,29 @@ jobs:
             .temp/llvm-mingw-20260826-ucrt-ubuntu-22.04-x86_64.tar.xz
           key: native-sources-v2-${{ runner.os }}-${{ hashFiles('scripts/build_display_libs.sh', 'scripts/build_xcb_stack.sh', 'scripts/build_x11_client.sh', 'scripts/build_xwayland.sh', 'scripts/download_verified_source.sh', 'scripts/prefetch_x11_sources.py', 'scripts/download_llvm_mingw.py') }}
 
+      - name: Restore Gamescope source archives
+        id: gamescope-source-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            build/gamescope/cache/*.tar.gz
+            build/gamescope/cache/*.tar.xz
+          key: gamescope-sources-${{ runner.os }}-${{ hashFiles('components/gamescope-source.lock.json', 'components/gamescope-ohos-deps.lock.json') }}
+
+      - name: Fetch and verify Gamescope source archives
+        run: python3 scripts/prefetch_gamescope_sources.py
+
+      - name: Cache verified Gamescope source archives
+        if: steps.gamescope-source-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            build/gamescope/cache/*.tar.gz
+            build/gamescope/cache/*.tar.xz
+          key: gamescope-sources-${{ runner.os }}-${{ hashFiles('components/gamescope-source.lock.json', 'components/gamescope-ohos-deps.lock.json') }}
+
       - name: Verify fresh and incremental FEX source overlays
         env:
           VP_KEEP_TOOLCHAIN_ARCHIVE: '1'
@@ -461,6 +484,10 @@ jobs:
           SOURCE_BUILD_MANIFEST: ${{ github.workspace }}/ci-artifacts/ci-source.json
         run: |
           set -euxo pipefail
+          make NATIVE_ARCH=arm64-v8a WINE_ARCH=aarch64 GUEST_ARCH=aarch64 display-route
+          make gamescope-ohos GAMESCOPE_OHOS_SDK="$OHOS_SDK/native" \
+            GAMESCOPE_HOST_PREFIX="$PWD/build/host-ext/arm64-v8a/usr"
+          python3 scripts/stage_gamescope_product.py
           make NATIVE_ARCH=arm64-v8a WINE_ARCH=aarch64 GUEST_ARCH=aarch64 hap-unsigned
           make NATIVE_ARCH=arm64-v8a WINE_ARCH=aarch64 arm64ec-release-gate
           make test-xdg-resource-lifecycle
@@ -483,6 +510,9 @@ jobs:
           python3 scripts/verify_ci_release.py artifact --manifest ci-artifacts/ci-source.json \
             --hap "$hap" --expected-sdk-version "$sdk_version" --output ci-artifacts/ci-artifact.json
           python3 scripts/v2_product_contract.py --hap "$hap"
+          python3 scripts/verify_x11_runtime.py --hap "$hap" --gamescope
+          python3 scripts/check_runtime_components.py --hap "$hap" --require-gamescope \
+            --source-build-manifest ci-artifacts/ci-source.json
           python3 scripts/prepare_windows_steam_offline.py --output-dir build/release-offline --hap "$hap"
           python3 - <<'PY'
           import json, os

@@ -202,6 +202,9 @@ class CandidateTests(unittest.TestCase):
                     candidate.record(root, root / 'libs', {}, [compiler])
         real_libraries, _ = candidate.required_members()
         self.assertTrue(candidate.CMAKE_MODULES <= real_libraries)
+        self.assertTrue(candidate.GAMESCOPE_RUNTIME <= real_libraries)
+        self.assertEqual(len(candidate.GAMESCOPE_RUNTIME), 5)
+        self.assertFalse(candidate.GAMESCOPE_RUNTIME & candidate.CMAKE_MODULES)
 
     def test_receipt_covers_wine_without_retired_bridge(self):
         _, payload = candidate.required_members()

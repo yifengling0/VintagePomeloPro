@@ -72,9 +72,13 @@ def main():
     parser.add_argument('--payload', type=Path)
     parser.add_argument('--native-arch', choices=('arm64-v8a','x86_64'), default='arm64-v8a')
     parser.add_argument('--defer-cmake', action='store_true', help='assembly only: Hvigor has not built app modules yet')
+    parser.add_argument('--gamescope', action='store_true', help='also check Gamescope and its complete ELF dependency closure')
     args = parser.parse_args()
     arch = 'aarch64' if args.native_arch == 'arm64-v8a' else 'x86_64'
     roots = ROOTS + (() if args.defer_cmake else CMAKE_ROOTS)
+    if args.gamescope:
+        from check_runtime_components import GAMESCOPE_LIBRARIES
+        roots += GAMESCOPE_LIBRARIES
     if args.hap:
         if args.defer_cmake:
             parser.error('final HAP cannot defer native output checks')
