@@ -55,6 +55,7 @@ void WineClipboardFocus(wl_resource*) {}
 PointerExtras* PointerExtras::GetInstance() { static PointerExtras extras; return &extras; }
 void PointerExtras::NotePhysicalPointerMotion(uint32_t) {}
 bool PointerExtras::HasRelativePointer() const { return false; }
+bool PointerExtras::HasHostCursorLock(uint32_t) const { return false; }
 #ifdef RELATIVE_POINTER_WITH_SURFACE
 bool PointerExtras::HasRelativePointerForSurface(wl_resource*) const { return false; }
 void PointerExtras::SendRelativeMotion(wl_resource*, double, double) {}

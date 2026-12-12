@@ -26,6 +26,7 @@ function fixture() {
   const route={setDisplayRoute:()=>true,stopDisplayRouteChain(){},startDisplayRouteChain(){},displayRoutePhase:()=>0};
   const napi={
     getWineStartupState:()=>JSON.stringify(snapshot),getProcessList:()=>[],
+    checkWinePrefix:()=>true,normalizeWineFonts:()=>true,
     setHostGraphicsBackend:()=>true,startServer(){
       assert.equal(preparedOutputScale,settings.outputScale,'initialize DPI before starting Wine');
       return true;
@@ -60,6 +61,7 @@ function fixture() {
   vm.runInNewContext(compiled,context);
   const s=new context.exports.WineEngineService();
   s.context={};s.selectedD3DBackend=()=> 'dxvk_legacy';s.getBundledRuntimeVersion=()=>new Uint8Array([1]);
+  s.getMissingRuntimePaths=()=>[];s.runtimeVersionMatches=()=>true;
   s.ensureRuntimeInstalled=async()=>false;s.ensureProductDirectCapability=async()=>true;
   s.syncManagedSmokePayload=()=>true;s.writeVersionMarker=()=>true;
   async function flush(){for(let n=0;n<20;n++)await Promise.resolve();}
