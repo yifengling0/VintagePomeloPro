@@ -23,6 +23,7 @@
 #include "proc/wine_process.h"
 #include "proc/wine_spawn_compatibility.h"
 #include "wine/wine_launch.h"
+#include "wine/prefix_fonts.h"
 #include "wine/wine_cpu_policy.h"
 #include "wine/wine_exe.h"
 #include "phone_adapter/phone_adapter.h"
@@ -1493,6 +1494,15 @@ std::string GetStringArgument(napi_env env, napi_callback_info info) {
     return value;
 }
 
+static napi_value NormalizeWineFontsNapi(napi_env env, napi_callback_info info) {
+    winehua::ContainerSession container;
+    bool ok = winehua::ResolveContainerSession(GetStringArgument(env, info), &container) &&
+              NormalizePrefixFontsDir(container.prefixDir);
+    napi_value value;
+    napi_get_boolean(env, ok, &value);
+    return value;
+}
+
 static napi_value SetSteamGameOpenGLSettingsNapi(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1]{};
@@ -2068,6 +2078,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"runWineProgram", nullptr, RunWineProgram, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"queryWineProcess", nullptr, QueryWineProcess, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"terminateWineProcess", nullptr, TerminateWineProcess, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"normalizeWineFonts", nullptr, NormalizeWineFontsNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkWinePrefix",nullptr, CheckWinePrefix,nullptr, nullptr, nullptr, napi_default, nullptr},
         {"resetWinePrefix",nullptr, ResetWinePrefix,nullptr, nullptr, nullptr, napi_default, nullptr},
         // surfaceId 驱动的渲染器管理 (XComponentController 回调)

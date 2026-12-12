@@ -493,6 +493,10 @@
       {
         "path": "patches/wine/0112-uiautomationcore-disconnect-all-providers.patch",
         "sha256": "fbde31b2e2ec02aff32fb7a358d88681773598f451f1701ae0a3f2f71a0c74db"
+      },
+      {
+        "path": "patches/wine/0113-uiautomationcore-pin-disconnecting-nodes.patch",
+        "sha256": "73dd396fa8be8a041a268c0564047ad8f1813208ee7091bf377c9d250fdd4fc7"
       }
     ],
     "virglrenderer": [

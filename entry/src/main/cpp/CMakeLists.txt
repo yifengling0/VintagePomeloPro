@@ -133,6 +133,7 @@ add_library(entry SHARED
     wine/dll_overrides.cpp
     wine/container_session.cpp
     proc/spawner.cpp
+    wine/prefix_fonts.cpp
     wine/wine_launch.cpp
     wine/wine_exe.cpp
     proc/broker.cpp

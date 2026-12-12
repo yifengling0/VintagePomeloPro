@@ -1,0 +1,186 @@
+Subject: [PATCH] uiautomationcore: pin nodes while disconnecting providers
+
+--- a/dlls/uiautomationcore/uia_client.c
++++ b/dlls/uiautomationcore/uia_client.c
+@@ -437,7 +437,7 @@
+ static ULONG WINAPI uia_node_Release(IWineUiaNode *iface)
+ {
+     struct uia_node *node = impl_from_IWineUiaNode(iface);
+-    ULONG ref = InterlockedDecrement(&node->ref);
++    ULONG ref = node->nested_node ? uia_provider_thread_release_node(node) : InterlockedDecrement(&node->ref);
+ 
+     TRACE("%p, refcount %ld\n", node, ref);
+     if (!ref)
+@@ -456,8 +456,6 @@
+                 IWineUiaProvider_Release(node->prov[i]);
+         }
+ 
+-        if (!list_empty(&node->prov_thread_list_entry))
+-            uia_provider_thread_remove_node((HUIANODE)iface);
+         if (node->nested_node)
+             uia_stop_provider_thread();
+ 
+--- a/dlls/uiautomationcore/uia_private.h
++++ b/dlls/uiautomationcore/uia_private.h
+@@ -264,7 +264,7 @@
+ /* uia_provider.c */
+ HRESULT create_base_hwnd_provider(HWND hwnd, IRawElementProviderSimple **elprov);
+ void uia_stop_provider_thread(void);
+-void uia_provider_thread_remove_node(HUIANODE node);
++ULONG uia_provider_thread_release_node(struct uia_node *node);
+ LRESULT uia_lresult_from_node(HUIANODE huianode);
+ HRESULT create_msaa_provider(IAccessible *acc, LONG child_id, HWND hwnd, BOOL root_acc_known,
+         BOOL is_root_acc, IRawElementProviderSimple **elprov);
+--- a/dlls/uiautomationcore/uia_provider.c
++++ b/dlls/uiautomationcore/uia_provider.c
+@@ -1993,14 +1993,11 @@
+     return uia_compare_safearrays(prov_entry->runtime_id, (SAFEARRAY *)key, UIAutomationType_IntArray);
+ }
+ 
+-void uia_provider_thread_remove_node(HUIANODE node)
+-{
+-    struct uia_node *node_data = impl_from_IWineUiaNode((IWineUiaNode *)node);
+-
+-    TRACE("Removing node %p\n", node);
+-
+-    EnterCriticalSection(&provider_thread_cs);
+-
++/* All accesses to the shared lists and the final nested-node release are
++ * serialized by provider_thread_cs. An unlinked node can still be owned
++ * by a disconnect snapshot until its provider callbacks have returned. */
++static void unlink_provider_node(struct uia_node *node_data)
++{
+     list_remove(&node_data->prov_thread_list_entry);
+     list_init(&node_data->prov_thread_list_entry);
+     if (!list_empty(&node_data->node_map_list_entry))
+@@ -2015,83 +2012,52 @@
+         }
+         node_data->map = NULL;
+     }
+-
++}
++
++ULONG uia_provider_thread_release_node(struct uia_node *node)
++{
++    ULONG ref;
++
++    EnterCriticalSection(&provider_thread_cs);
++    ref = InterlockedDecrement(&node->ref);
++    if (!ref) unlink_provider_node(node);
+     LeaveCriticalSection(&provider_thread_cs);
++    return ref;
+ }
+ 
+ static void uia_provider_thread_disconnect_node(SAFEARRAY *sa)
+ {
+-    struct rb_entry *rb_entry;
++    struct list pending = LIST_INIT(pending), *cursor;
++    struct uia_node *node;
+ 
+     EnterCriticalSection(&provider_thread_cs);
+-
+-    /* Provider thread hasn't been started, no nodes to disconnect. */
+-    if (!provider_thread.ref)
+-        goto exit;
+-
+-    rb_entry = rb_get(&provider_thread.node_map, sa);
+-    if (rb_entry)
+-    {
+-        struct uia_provider_thread_map_entry *prov_map;
+-        struct list *cursor, *cursor2;
+-        struct uia_node *node_data;
+-
+-        prov_map = RB_ENTRY_VALUE(rb_entry, struct uia_provider_thread_map_entry, entry);
+-        LIST_FOR_EACH_SAFE(cursor, cursor2, &prov_map->nodes_list)
+-        {
+-            node_data = LIST_ENTRY(cursor, struct uia_node, node_map_list_entry);
+-
+-            list_remove(cursor);
+-            list_remove(&node_data->prov_thread_list_entry);
+-            list_init(&node_data->prov_thread_list_entry);
+-            list_init(&node_data->node_map_list_entry);
+-            node_data->map = NULL;
+-
+-            IWineUiaNode_disconnect(&node_data->IWineUiaNode_iface);
+-        }
+-
+-        rb_remove(&provider_thread.node_map, &prov_map->entry);
+-        SafeArrayDestroy(prov_map->runtime_id);
+-        free(prov_map);
+-    }
+-
+-exit:
++    while (provider_thread.ref && (cursor = list_head(&provider_thread.nodes_list)))
++    {
++        if (sa)
++        {
++            struct uia_provider_thread_map_entry *map;
++            struct rb_entry *entry = rb_get(&provider_thread.node_map, sa);
++            if (!entry) break;
++            map = RB_ENTRY_VALUE(entry, struct uia_provider_thread_map_entry, entry);
++            node = LIST_ENTRY(list_head(&map->nodes_list), struct uia_node, node_map_list_entry);
++        }
++        else node = LIST_ENTRY(cursor, struct uia_node, prov_thread_list_entry);
++
++        IWineUiaNode_AddRef(&node->IWineUiaNode_iface);
++        unlink_provider_node(node);
++        list_add_tail(&pending, &node->prov_thread_list_entry);
++    }
+     LeaveCriticalSection(&provider_thread_cs);
+-}
+-
+-static void uia_provider_thread_disconnect_all_nodes(void)
+-{
+-    EnterCriticalSection(&provider_thread_cs);
+-
+-    /* Provider thread hasn't been started, no nodes to disconnect. */
+-    if (!provider_thread.ref)
+-        goto exit;
+-
+-    while (!list_empty(&provider_thread.nodes_list))
+-    {
+-        struct list *cursor = list_head(&provider_thread.nodes_list);
+-        struct uia_node *node_data = LIST_ENTRY(cursor, struct uia_node, prov_thread_list_entry);
+-
+-        list_remove(&node_data->prov_thread_list_entry);
+-        list_init(&node_data->prov_thread_list_entry);
+-        if (!list_empty(&node_data->node_map_list_entry))
+-        {
+-            list_remove(&node_data->node_map_list_entry);
+-            list_init(&node_data->node_map_list_entry);
+-            if (node_data->map && list_empty(&node_data->map->nodes_list))
+-            {
+-                rb_remove(&provider_thread.node_map, &node_data->map->entry);
+-                SafeArrayDestroy(node_data->map->runtime_id);
+-                free(node_data->map);
+-            }
+-            node_data->map = NULL;
+-        }
+-
+-        IWineUiaNode_disconnect(&node_data->IWineUiaNode_iface);
+-    }
+-
+-exit:
+-    LeaveCriticalSection(&provider_thread_cs);
++
++    /* COM cleanup can reenter UIA, including from another apartment. */
++    while ((cursor = list_head(&pending)))
++    {
++        node = LIST_ENTRY(cursor, struct uia_node, prov_thread_list_entry);
++        list_remove(cursor);
++        list_init(cursor);
++        IWineUiaNode_disconnect(&node->IWineUiaNode_iface);
++        IWineUiaNode_Release(&node->IWineUiaNode_iface);
++    }
+ }
+ 
+ static HRESULT uia_provider_thread_add_node(HUIANODE node, SAFEARRAY *rt_id)
+@@ -2381,7 +2347,7 @@
+ {
+     TRACE("()\n");
+ 
+-    uia_provider_thread_disconnect_all_nodes();
++    uia_provider_thread_disconnect_node(NULL);
+ 
+     return S_OK;
+ }

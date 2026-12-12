@@ -283,6 +283,7 @@ export interface WineProcessHandle {
 export const runWineProgram: (options: WineProgramOptions) => WineProcessHandle;
 export const queryWineProcess: (pid: number) => WineProcessHandle;
 export const terminateWineProcess: (pid: number) => boolean;
+export const normalizeWineFonts: (containerId: string) => boolean;
 export const checkWinePrefix: (containerId?: string) => boolean;
 export const resetWinePrefix: (containerId?: string) => boolean;
 export const setOutputSize: (w: number, h: number) => void;

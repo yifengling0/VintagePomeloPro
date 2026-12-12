@@ -70,6 +70,22 @@ ensure_wine_patch() {
     if patch -d "$WINE_SRC" -p1 --batch --force --dry-run -R < "$patch_file" >/dev/null 2>&1; then
         log "$description already applied"
     else
+        # 0113 replaces the node traversal introduced by 0112. Verify the
+        # original overlay beneath it without touching the build checkout.
+        if [ "${patch_file##*/}" = 0112-uiautomationcore-disconnect-all-providers.patch ]; then
+            if (
+                uia_proof=$(mktemp -d -t wine-uia-proof-XXXXXXXX)
+                trap 'rm -rf -- "$uia_proof"' EXIT
+                mkdir -p "$uia_proof/dlls/uiautomationcore" "$uia_proof/include"
+                cp "$WINE_SRC"/dlls/uiautomationcore/{uia_client.c,uia_private.h,uia_provider.c,uiautomationcore.spec} "$uia_proof/dlls/uiautomationcore/"
+                cp "$WINE_SRC/include/uiautomationcoreapi.h" "$uia_proof/include/"
+                patch -d "$uia_proof" -p1 --batch --force -R < "${patch_file%/*}/0113-uiautomationcore-pin-disconnecting-nodes.patch" >/dev/null 2>&1 &&
+                patch -d "$uia_proof" -p1 --batch --force --dry-run -R < "$patch_file" >/dev/null 2>&1
+            ); then
+                log "$description already applied below node lifetime fix"
+                return
+            fi
+        fi
         # 0067 changes the durable handshake condition introduced by 0011.
         # Verify the stack on copies, never reverse a caller's source tree.
         if [ "${patch_file##*/}" = 0011-wineboot-durable-prefix-completion.patch ]; then
@@ -409,6 +425,7 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0109-ntdll-registry-flush-unique-
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0110-winegstreamer-disable-d3d11-aware-by-default.patch" "Keep CPU winegstreamer MFTs out of unsupported D3D11 shared-texture paths by default"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0111-ntdll-amd64-processor-architectures.patch" "Report AMD64 native machine to AMD64 guest processes on ARM64EC"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0112-uiautomationcore-disconnect-all-providers.patch" "Export and implement UiaDisconnectAllProviders in uiautomationcore"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0113-uiautomationcore-pin-disconnecting-nodes.patch" "Hold disconnected provider nodes through COM teardown"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

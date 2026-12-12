@@ -385,36 +385,10 @@ function ensureDirectory(path: string): void {
 const WINE_WINDOWS_DIR = PREFIX_DIR + '/drive_c/windows';
 const WINE_FONTS_DIR = WINE_WINDOWS_DIR + '/fonts';
 
-function ensureWineFontsDirectory(prefixDirectory: string = PREFIX_DIR): void {
-  const winDir = prefixDirectory + '/drive_c/windows';
-  if (!pathExists(winDir)) return;
-  const fontsDir = winDir + '/fonts';
-  const fontsDirLegacy = winDir + '/Fonts';
-  const hasLower = pathExists(fontsDir);
-  const hasUpper = pathExists(fontsDirLegacy);
-  if (hasUpper && !hasLower) {
-    fs.renameSync(fontsDirLegacy, fontsDir);
-    hilog.info(DOMAIN, TAG, 'renamed C:\\windows\\Fonts to fonts for case-sensitive Wine lookup');
-    return;
+function ensureWineFontsDirectory(containerId: string = 'default'): void {
+  if (!testNapi.normalizeWineFonts(containerId)) {
+    hilog.warn(DOMAIN, TAG, 'Wine font migration incomplete in container %{public}s', containerId);
   }
-  if (!hasUpper) {
-    if (!hasLower) {
-      fs.mkdirSync(fontsDir, true);
-    }
-    return;
-  }
-  const names = fs.listFileSync(fontsDirLegacy);
-  for (let i = 0; i < names.length; i++) {
-    const src = fontsDirLegacy + '/' + names[i];
-    const dst = fontsDir + '/' + names[i];
-    if (!pathExists(dst)) {
-      fs.renameSync(src, dst);
-    } else {
-      try { fs.unlinkSync(src); } catch (_) {}
-    }
-  }
-  try { fs.rmdirSync(fontsDirLegacy); } catch (_) {}
-  hilog.info(DOMAIN, TAG, 'merged legacy C:\\windows\\Fonts into fonts');
 }
 
 const WINE_SHARE_FONTS = WINE_ROOT + '/share/wine/fonts';
@@ -1592,9 +1566,7 @@ export class WineEngineService {
   private completeStartup(): void {
     this.captureInitializationDiagnostic();
     try {
-      const activePrefix = this.activePrefixMode === 'clean' ?
-        FILES_BASE + '/containers/clean/prefix' : PREFIX_DIR;
-      ensureWineFontsDirectory(activePrefix);
+      ensureWineFontsDirectory(this.activePrefixMode === 'clean' ? 'clean' : 'default');
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'post-startup Wine fonts directory normalization failed: %{public}s',
         JSON.stringify(error));

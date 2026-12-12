@@ -68,7 +68,7 @@ def main() -> None:
 
     assert '"/drive_c/windows/fonts"' in launch_text
     assert launch_text.count("NormalizePrefixFontsDir(p->prefixDir);") >= 3
-    assert "ensureWineFontsDirectory(activePrefix);" in ets_text
+    assert "testNapi.normalizeWineFonts(containerId)" in ets_text
 
     patch_0111 = (REPO / "patches/wine/0111-ntdll-amd64-processor-architectures.patch").read_text(encoding="utf-8")
     assert "machine == IMAGE_FILE_MACHINE_AMD64" in patch_0111

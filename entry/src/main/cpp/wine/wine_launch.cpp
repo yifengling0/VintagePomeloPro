@@ -1,4 +1,5 @@
 #include "wine_launch.h"
+#include "prefix_fonts.h"
 #include "wine_exe.h"
 #include "proc/wine_process.h"
 #include "proc/wine_image_policy.h"
@@ -207,49 +208,6 @@ static bool EnsureExternalPePrefixSkeleton(const std::string& binDir,
     OH_LOG_WARN(LOG_APP, "[Launch-Async] external-PE prefix skeleton %{public}s",
                 ok ? "ready" : "failed");
     return ok;
-}
-
-// OHOS filesystem is case-sensitive. Wine and Win32 GDI look up
-// drive_c/windows/fonts in lowercase, whereas wineboot/Windows installers may
-// materialize uppercase "Fonts". Pre-creating lowercase "fonts" and merging any
-// uppercase "Fonts" prevents first-boot font enumeration failures (e.g. Steam
-// Win32Font.cpp crashes on brand-new prefixes).
-static void NormalizePrefixFontsDir(const std::string& prefixDir)
-{
-    const std::string winDir = prefixDir + "/drive_c/windows";
-    if (!DirExists(winDir.c_str())) return;
-    const std::string lower = winDir + "/fonts";
-    const std::string upper = winDir + "/Fonts";
-    const bool hasLower = DirExists(lower.c_str());
-    const bool hasUpper = DirExists(upper.c_str());
-    if (hasUpper && !hasLower) {
-        if (rename(upper.c_str(), lower.c_str()) == 0) {
-            OH_LOG_INFO(LOG_APP, "[Launch-Async] normalized prefix Fonts -> fonts");
-            return;
-        }
-        OH_LOG_WARN(LOG_APP, "[Launch-Async] rename Fonts -> fonts failed: %{public}s", strerror(errno));
-    }
-    EnsureDir(lower, 0777);
-    if (!hasUpper) return;
-    DIR* dir = opendir(upper.c_str());
-    if (!dir) return;
-    while (struct dirent* entry = readdir(dir)) {
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-        const std::string src = upper + "/" + entry->d_name;
-        const std::string dst = lower + "/" + entry->d_name;
-        struct stat st;
-        if (stat(dst.c_str(), &st) != 0) {
-            if (rename(src.c_str(), dst.c_str()) != 0) {
-                OH_LOG_WARN(LOG_APP, "[Launch-Async] move font entry %{public}s failed: %{public}s",
-                            entry->d_name, strerror(errno));
-            }
-        } else {
-            unlink(src.c_str());
-        }
-    }
-    closedir(dir);
-    rmdir(upper.c_str());
-    OH_LOG_INFO(LOG_APP, "[Launch-Async] merged prefix Fonts into lowercase fonts");
 }
 
 static bool HasRuntimeFileExtension(const char* name)
