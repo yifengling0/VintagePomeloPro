@@ -489,7 +489,8 @@ jobs:
           SOURCE_BUILD_MANIFEST: ${{ github.workspace }}/ci-artifacts/ci-source.json
         run: |
           set -euxo pipefail
-          make NATIVE_ARCH=arm64-v8a WINE_ARCH=aarch64 GUEST_ARCH=aarch64 display-route
+          # The display stack needs the Wayland protocols installed by deps.
+          make NATIVE_ARCH=arm64-v8a WINE_ARCH=aarch64 GUEST_ARCH=aarch64 deps display-route
           make gamescope-ohos GAMESCOPE_OHOS_SDK="$OHOS_SDK/native" \
             GAMESCOPE_HOST_PREFIX="$PWD/build/host-ext/arm64-v8a/usr"
           python3 scripts/stage_gamescope_product.py
