@@ -28,13 +28,14 @@ STUB = r'''
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "compositor/frame/display_policy.h"
 template<class... T> void Log(T&&...) {}
 #define LOG_APP 0
 #define OH_LOG_INFO(...) Log(__VA_ARGS__)
 #define OH_LOG_WARN(...) Log(__VA_ARGS__)
 struct SurfaceData;struct wl_resource{SurfaceData* data;};
-struct SurfaceData{uint32_t clientPid=100,protocolId=151,toplevelId=5;uint64_t surfaceKey=0;bool hasToplevel=true,isSubsurface=false;
-wl_resource* parentSurface=nullptr;int w=101,h=398,vpDstW=0,vpDstH=0,subsurfaceX=0,subsurfaceY=0;
+struct SurfaceData{uint32_t clientPid=100,protocolId=151,toplevelId=5;uint64_t surfaceKey=0;bool hasToplevel=true,isSubsurface=false,inputRegionEmpty=false;
+wl_resource* parentSurface=nullptr;int w=101,h=398,vpDstW=0,vpDstH=0,vpSrcW=0,subsurfaceX=0,subsurfaceY=0;
 struct{struct{int x=0,y=0;}contentRect;}committed;std::atomic<uint64_t> shmCommitSerial{0};};
 void* wl_resource_get_user_data(wl_resource* p){return p?p->data:nullptr;}
 struct State{bool minimized=false,background=false;bool IsMinimized()const{return minimized;}bool IsBackground()const{return background;}
@@ -50,7 +51,7 @@ struct Comp{Manager tmgr_;std::unordered_set<uint32_t> isolatedToplevels_;uint32
 void ResolveSubsurfaceLayerPositionLocked(const Layer&,int&,int&){};};
 enum class ZeroCopySource{ShmLayer,ProtocolOnly};
 struct ZeroCopyLayerInfo{uint64_t surfaceKey=0,bindingGeneration=0,shmCommitSerial=0;uint32_t clientPid=0,surfaceId=0,parentToplevel=0;
-int width=0,height=0,x=0,y=0;bool subsurface=false,desktopCoordinates=false,fullscreen=false,external=false;ZeroCopySource source=ZeroCopySource::ShmLayer;};
+int width=0,height=0,x=0,y=0,pointerWidth=0,pointerHeight=0;bool subsurface=false,desktopCoordinates=false,fullscreen=false,external=false;ZeroCopySource source=ZeroCopySource::ShmLayer;};
 int DisplaySizeAfterViewport(int vp,int d){return vp>0?vp:d;}void CompensateMinimizedSubsurfaceOffset(const State*,int&,int&){}
 auto ComputePopupOffset(int x,int y,int px,int py){return std::pair<int,int>{x-px,y-py};}
 struct WineHuaPresentBinding{struct{uint32_t presenterHostPid=0,presentSurfaceId=0,producerGeneration=0;}producer;
@@ -137,7 +138,8 @@ if args.baseline:
  functions=functions.replace('uint64_t bindingGeneration)\n{','uint64_t bindingGeneration, int sourceW, int sourceH)\n{\n (void)sourceW; (void)sourceH;')
 with tempfile.TemporaryDirectory(prefix='owner-contract-') as d:
  p=Path(d)/'owner.cpp';p.write_text(STUB+functions+CASE)
- subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-pthread',str(p),'-o',str(p.with_suffix(''))],check=True)
+ subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-pthread',
+                 '-I',str(ROOT/'entry/src/main/cpp'),str(p),'-o',str(p.with_suffix(''))],check=True)
  for mode in range(9 if args.baseline else 10):
   result=subprocess.run([str(p.with_suffix('')),str(mode)],capture_output=True,text=True)
   if args.baseline and mode in (0,1,3):
