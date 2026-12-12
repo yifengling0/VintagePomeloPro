@@ -210,6 +210,9 @@ jobs:
           path: ci-artifacts/ci-source.json
           if-no-files-found: error
 
+      - name: Ensure CI build dependencies present
+        run: bash scripts/ensure_build_dependencies.sh
+
       - name: Restore verified HarmonyOS SDK archive
         id: harmony-sdk-cache
         uses: actions/cache/restore@v4
@@ -296,15 +299,6 @@ jobs:
           }
           JSON5
           echo "[ci] wrote unsigned build-profile.json5 (signingConfigs empty)"
-
-      # ---- 兜底: 确保预构建 buildenv 含当前源码所需工具 ----
-      # libltdl-dev 是 Wine 依赖; glslangValidator 是 DXVK 配置阶段生成
-      # 内置 SPIR-V 的硬依赖; x86_64-w64-mingw32-widl (mingw-w64-tools)
-      # 是 VKD3D-Proton meson 的硬依赖. Dockerfile 已同步声明, 镜像更新后
-      # 这里 no-op.
-      - name: Ensure CI build dependencies present
-        run: |
-          bash scripts/ensure_build_dependencies.sh
 
       - name: Verify native build prerequisites before compilation
         run: |

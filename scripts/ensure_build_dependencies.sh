@@ -39,6 +39,9 @@ fi
 if ! command -v curl >/dev/null 2>&1; then
   packages+=(curl)
 fi
+if ! command -v unzip >/dev/null 2>&1; then
+  packages+=(unzip)
+fi
 # Old buildenv images predate the native ARM64 Wine path. Keep the
 # runtime fallback aligned with ci/Dockerfile.buildenv.
 if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 || \
