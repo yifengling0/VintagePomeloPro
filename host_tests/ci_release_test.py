@@ -217,6 +217,10 @@ class SourceTests(unittest.TestCase):
                 }))
         create(APP)
         self.assertEqual(release.verify_artifact(hap, manifest)["app"], APP)
+        with self.assertRaisesRegex(ValueError, 'compile SDK'):
+            release.verify_artifact(hap, manifest, '26.0.1.130')
+        create(dict(APP, compileSdkVersion='26.0.1.130'))
+        self.assertEqual(release.verify_artifact(hap, manifest, '26.0.1.130')['app'], APP)
         create(APP, old_origin=True)
         with self.assertRaisesRegex(ValueError, 'source or architecture'):
             release.verify_artifact(hap, manifest)

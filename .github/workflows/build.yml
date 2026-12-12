@@ -210,6 +210,42 @@ jobs:
           path: ci-artifacts/ci-source.json
           if-no-files-found: error
 
+      - name: Restore verified HarmonyOS SDK archive
+        id: harmony-sdk-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .temp/ci-sdk/commandline-tools-linux-x64-26.0.1.450.zip
+          key: harmony-sdk-linux-${{ hashFiles('ci/harmony-sdk.lock.json') }}
+
+      - name: Download and verify HarmonyOS SDK
+        run: |
+          python3 scripts/prepare_ci_harmony_sdk.py download \
+            --archive .temp/ci-sdk/commandline-tools-linux-x64-26.0.1.450.zip
+
+      - name: Cache verified HarmonyOS SDK archive
+        if: steps.harmony-sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .temp/ci-sdk/commandline-tools-linux-x64-26.0.1.450.zip
+          key: harmony-sdk-linux-${{ hashFiles('ci/harmony-sdk.lock.json') }}
+
+      - name: Install HarmonyOS SDK 26.0.1
+        run: |
+          set -euo pipefail
+          sdk_install="$RUNNER_TEMP/vpp-harmony-26"
+          python3 scripts/prepare_ci_harmony_sdk.py install \
+            --archive .temp/ci-sdk/commandline-tools-linux-x64-26.0.1.450.zip \
+            --destination "$sdk_install"
+          rm .temp/ci-sdk/commandline-tools-linux-x64-26.0.1.450.zip
+          tool="$sdk_install/command-line-tools"
+          echo "TOOL_HOME=$tool" >> "$GITHUB_ENV"
+          echo "OHOS_SDK=$tool/sdk/default/openharmony" >> "$GITHUB_ENV"
+          echo "DEVECO_SDK_HOME=$tool/sdk" >> "$GITHUB_ENV"
+          echo "$tool/bin" >> "$GITHUB_PATH"
+          echo "$tool/tool/node/bin" >> "$GITHUB_PATH"
+
       # ---- CI-only: 无签名的 build-profile.json5 ----
       # 从 example 派生会踩坑: example 里的 signingConfigs 指向占位符路径,
       # hvigor 的 SignHap 任务会校验这些文件存在, 直接失败.
@@ -310,8 +346,8 @@ jobs:
           i686-w64-mingw32-g++ --version | head -1
           java -version 2>&1 | head -1
           echo "== OHOS SDK =="
-          ls /apps/harmony/sdk/default/openharmony/native/llvm/bin/clang
-          /apps/harmony/bin/hvigorw --version || true
+          ls "$OHOS_SDK/native/llvm/bin/clang"
+          "$TOOL_HOME/bin/hvigorw" --version
           echo "== nproc =="
           nproc
 
@@ -331,7 +367,7 @@ jobs:
             echo "Refusing Hvigor prebuild: native build directory is not empty" >&2
             exit 1
           fi
-          hvigor=(/apps/harmony/bin/hvigorw --mode module -p module=entry@default -p product=default -p buildMode=release default@PreBuild)
+          hvigor=("$TOOL_HOME/bin/hvigorw" --mode module -p module=entry@default -p product=default -p buildMode=release default@PreBuild)
           "${hvigor[@]}"
           # Exercise the real project a second time with a sentinel: a future
           # Hvigor behavior change must fail before any expensive native work.
@@ -407,7 +443,7 @@ jobs:
       - name: Configure every Native target before the long source build
         run: |
           python3 scripts/ci_preflight.py --skip-tests \
-            --sdk /apps/harmony/sdk/default/openharmony --report ci-artifacts/native-preflight.json
+            --sdk "$OHOS_SDK" --report ci-artifacts/native-preflight.json
           git diff --exit-code HEAD --ignore-submodules=all
 
       - name: Reuse the pinned Windows Steam offline archive
@@ -449,8 +485,9 @@ jobs:
           hap="$out_dir/entry-default-unsigned.hap"
           test -s "$hap"
           python3 scripts/normalize_unsigned_hap.py --check "$hap"
+          sdk_version="$(python3 -c 'import json; print(json.load(open("ci/harmony-sdk.lock.json"))["sdkVersion"])')"
           python3 scripts/verify_ci_release.py artifact --manifest ci-artifacts/ci-source.json \
-            --hap "$hap" --output ci-artifacts/ci-artifact.json
+            --hap "$hap" --expected-sdk-version "$sdk_version" --output ci-artifacts/ci-artifact.json
           python3 scripts/v2_product_contract.py --hap "$hap"
           python3 scripts/prepare_windows_steam_offline.py --output-dir build/release-offline --hap "$hap"
           python3 - <<'PY'

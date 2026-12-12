@@ -103,7 +103,7 @@ def application_build_record(manifest):
                 sourceReceiptSha256=hashlib.sha256(canonical).hexdigest())
 
 
-def verify_artifact(hap, manifest):
+def verify_artifact(hap, manifest, expected_sdk_version=None):
     from v2_product_contract import verify_hap
     verify_hap(hap)
     with zipfile.ZipFile(hap) as archive:
@@ -111,6 +111,8 @@ def verify_artifact(hap, manifest):
         for key in APP_FIELDS:
             if app.get(key) != manifest["app"][key]:
                 raise ValueError(f"HAP {key} differs from checked-out source")
+        if expected_sdk_version and app.get('compileSdkVersion') != expected_sdk_version:
+            raise ValueError('HAP compile SDK differs from the requested CI SDK')
         for key in ("minAPIVersion", "targetAPIVersion"):
             # OHOS metadata may encode 6.1.0(23) as 60100023 or as 23.
             if app.get(key) not in (23, 60100023):
@@ -186,6 +188,7 @@ def main():
     artifact = modes.add_parser("artifact")
     artifact.add_argument("--manifest", type=Path, required=True)
     artifact.add_argument("--hap", type=Path, required=True)
+    artifact.add_argument("--expected-sdk-version")
     artifact.add_argument("--output", type=Path, required=True)
     runtime = modes.add_parser('runtime')
     runtime.add_argument('--manifest', type=Path, required=True)
@@ -196,7 +199,8 @@ def main():
     if args.mode == "source":
         result = verify_source(ROOT, args.expected_sha, args.release_tag)
     elif args.mode == 'artifact':
-        result = verify_artifact(args.hap, json.loads(args.manifest.read_text(encoding="utf-8")))
+        result = verify_artifact(args.hap, json.loads(args.manifest.read_text(encoding="utf-8")),
+                                 args.expected_sdk_version)
     else:
         record_runtime(ROOT, args.manifest, args.wine_source, args.native_arch, args.wine_arch)
         print('Recorded pinned source identity in runtime manifest')

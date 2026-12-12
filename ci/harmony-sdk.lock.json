@@ -1,0 +1,9 @@
+{
+  "metadataUrl": "https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/a1718ad55585ec5ebb1b2f378792035cdb75086b/versions/26.0.1.450.json",
+  "archive": "commandline-tools-linux-x64-26.0.1.450.zip",
+  "archiveBytes": 2950052161,
+  "archiveSha256": "a884ba67162d1678a352fbe4eddb233042953429b5bd93802232e0feeb2022c3",
+  "downloadHost": "contentcenter-vali-drcn.dbankcdn.cn",
+  "sdkVersion": "26.0.1.130",
+  "apiVersion": "26"
+}
