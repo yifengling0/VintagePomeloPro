@@ -513,6 +513,10 @@
       {
         "path": "patches/wine/0117-gdi32-font-linking.patch",
         "sha256": "4a9242d4d4860ce7dffde3ebda3c993cd0f180688e2c800ffede4a77dafe2d19"
+      },
+      {
+        "path": "patches/wine/0118-amstream-flush-waiters.patch",
+        "sha256": "3da3ba630e6ca97168df7cbc5e9893bce30d6259271a300cb5f2b1f4b9c8878b"
       }
     ],
     "virglrenderer": [
