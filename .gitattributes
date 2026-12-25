@@ -3,3 +3,6 @@
 scripts/patches/fex-stop-tracking-reserve-only-allocations.patch text eol=lf
 scripts/patches/fex-optimize-same-source-shufps.patch text eol=lf
 scripts/patches/fex-mingw-preserve-all.patch text eol=lf
+scripts/patches/fex-arm64ec-lut-size.patch text eol=lf
+scripts/patches/fex-arm64ec-lut-bound.patch text eol=lf
+scripts/patches/fex-wow64-syscall-result.patch text eol=lf

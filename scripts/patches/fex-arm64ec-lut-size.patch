@@ -1,0 +1,11 @@
+Subject: ARM64EC: load the 32-bit CheckCall table length at its declared width
+
+Upstream: https://github.com/FEX-Emu/FEX/commit/4dbb046d62c57639fd93d433bb64896df7332ff0
+
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -141,3 +141,3 @@
+   adrp x17, NtDllRedirectionLUTSize
+-  ldr x17, [x17, #:lo12:NtDllRedirectionLUTSize]
++  ldr w17, [x17, #:lo12:NtDllRedirectionLUTSize]
+   cmp x16, x17

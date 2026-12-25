@@ -1,0 +1,11 @@
+Subject: ARM64EC: reject an offset equal to the CheckCall table length
+
+Upstream: https://github.com/FEX-Emu/FEX/commit/3a2b1c0b438fed5062bebff0c5f7c8e21879fe48
+
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -143,3 +143,3 @@
+   cmp x16, x17
+-  b.hi end
++  b.hs end
+   adrp x17, NtDllRedirectionLUT

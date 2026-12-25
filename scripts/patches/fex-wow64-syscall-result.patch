@@ -1,0 +1,23 @@
+Subject: WoW64: zero-extend both NTSTATUS returns before storing guest EAX
+
+Adapted to the OHOS bridge. Keep TLS locking, context replacement and
+the synthetic return unchanged. The guest result is a 32-bit bit pattern.
+
+Upstream: https://github.com/FEX-Emu/FEX/commit/07a51e7f6b28314647d9a58553d4ff073276960c
+
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -452,5 +452,5 @@
+       const auto TLS = GetTLS();
+       Context::UnlockJITContext(TLS);
+-      ReturnRAX = static_cast<uint64_t>(WineUnixCall(StackArgs->Handle, StackArgs->ID, ULongToPtr(StackArgs->Args)));
++      ReturnRAX = static_cast<uint32_t>(WineUnixCall(StackArgs->Handle, StackArgs->ID, ULongToPtr(StackArgs->Args)));
+       Context::LockJITContext(TLS);
+     } else if (Frame->State.rip == (uint64_t)BridgeInstrs::Syscall) {
+@@ -460,5 +460,5 @@
+       Context::UnlockJITContext(TLS);
+       Wow64ProcessPendingCrossProcessItems();
+-      ReturnRAX = static_cast<uint64_t>(Wow64SystemServiceEx(static_cast<UINT>(EntryRAX), reinterpret_cast<UINT*>(ReturnRSP + 4)));
++      ReturnRAX = static_cast<uint32_t>(Wow64SystemServiceEx(static_cast<UINT>(EntryRAX), reinterpret_cast<UINT*>(ReturnRSP + 4)));
+       Context::LockJITContext(TLS);
+     }

@@ -13,5 +13,20 @@
     "patch": "fex-mingw-preserve-all.patch",
     "upstreamCommit": "c76fccf256a185a2a20008de2578fa5c8dab217f",
     "patchSha256": "e39987e20333c7ed676bfecaca88086aa51b46d84cd9f267fbccc84417c78932"
+  },
+  {
+    "patch": "fex-arm64ec-lut-size.patch",
+    "upstreamCommit": "4dbb046d62c57639fd93d433bb64896df7332ff0",
+    "patchSha256": "26f1afd9c69c2863d1cad0e668dde3fb12be5f495f41056c8df4b99b073d086d"
+  },
+  {
+    "patch": "fex-arm64ec-lut-bound.patch",
+    "upstreamCommit": "3a2b1c0b438fed5062bebff0c5f7c8e21879fe48",
+    "patchSha256": "60a0d4613e6ac034b4afd94224f2ec9a513765b8881c708ddccf2215718ee6c9"
+  },
+  {
+    "patch": "fex-wow64-syscall-result.patch",
+    "upstreamCommit": "07a51e7f6b28314647d9a58553d4ff073276960c",
+    "patchSha256": "db2e4a2b74c2d49e4379b9705d8ec56272b711a61835c60dc86338bf03e78ee3"
   }
 ]
