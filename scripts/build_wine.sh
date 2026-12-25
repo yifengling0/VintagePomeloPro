@@ -28,7 +28,7 @@ if [ "${1:-}" = --pe-modules ]; then
     shift
     for module in "$@"; do
         case "$module" in
-            wined3d|d3d9|uiautomationcore|winmm|gdi32|amstream) ;;
+            wined3d|d3d9|uiautomationcore|winmm|gdi32|amstream|winegstreamer) ;;
             *) echo "unsupported PE module: $module" >&2; exit 1 ;;
         esac
         WINE_PE_MODULES="${WINE_PE_MODULES:+$WINE_PE_MODULES }$module"
@@ -431,6 +431,7 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0115-winedmo-stream-lifetime.patc
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0116-winmm-joystick-reconnect.patch" "winmm: reacquire reconnected joysticks without duplicating slots"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0117-gdi32-font-linking.patch" "gdi32: allow font linking for shaped runs with missing glyphs"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0118-amstream-flush-waiters.patch" "amstream: wake DirectDraw allocator waiters when flushing"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0119-winegstreamer-making-lovers.patch" "winegstreamer: offer MPEG-1 media type to Making Lovers on Steam"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

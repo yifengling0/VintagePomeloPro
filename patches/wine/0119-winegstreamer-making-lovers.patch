@@ -1,0 +1,32 @@
+Subject: winegstreamer: offer MPEG-1 media type to Making Lovers on Steam
+
+https://github.com/ValveSoftware/wine/commit/837bb2f53d7cb05df0210338481d4517d0e3cb0f
+
+diff --git a/dlls/winegstreamer/quartz_parser.c b/dlls/winegstreamer/quartz_parser.c
+--- a/dlls/winegstreamer/quartz_parser.c
++++ b/dlls/winegstreamer/quartz_parser.c
+@@ -1858,6 +1858,24 @@
+     TRACE("pin %p, index %d, mt %p.\n", pin, (int)index, mt);
+ 
+     wg_parser_stream_get_current_format(pin->wg_stream, &format);
++
++    /* HACK: Use MPEG1 type for Making Lovers. */
++    {
++        const char *sgi;
++        if (format.major_type == WG_MAJOR_TYPE_VIDEO
++                && (sgi = getenv("SteamGameId")) && !strcmp(sgi, "1200720"))
++        {
++            if (!index)
++            {
++                format.major_type = WG_MAJOR_TYPE_VIDEO_MPEG1;
++                if (!amt_from_wg_format(mt, &format, false))
++                    return E_OUTOFMEMORY;
++                return S_OK;
++            }
++            --index;
++        }
++    }
++
+     return get_raw_media_type(&format, index, mt);
+ }
+ 
