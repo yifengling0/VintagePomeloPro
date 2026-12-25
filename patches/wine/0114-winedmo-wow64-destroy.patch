@@ -1,0 +1,16 @@
+Subject: winedmo: pass the destroy layout across the WoW64 bridge
+
+https://github.com/ValveSoftware/wine/commit/f5399e97254509a96c4099c8c07ae3316c655d2f
+
+diff --git a/dlls/winedmo/unixlib.c b/dlls/winedmo/unixlib.c
+--- a/dlls/winedmo/unixlib.c
++++ b/dlls/winedmo/unixlib.c
+@@ -197,7 +197,7 @@
+         struct winedmo_demuxer demuxer;
+         PTR32 context;
+     } *params32 = arg;
+-    struct demuxer_create_params params;
++    struct demuxer_destroy_params params;
+     NTSTATUS status;
+ 
+     params.demuxer = params32->demuxer;

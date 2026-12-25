@@ -1,0 +1,105 @@
+Subject: winedmo: release filters before their format context and handle failed opens
+
+
+diff --git a/dlls/winedmo/unix_demuxer.c b/dlls/winedmo/unix_demuxer.c
+--- a/dlls/winedmo/unix_demuxer.c
++++ b/dlls/winedmo/unix_demuxer.c
+@@ -43,6 +43,7 @@
+ struct demuxer
+ {
+     AVFormatContext *ctx;
++    AVIOContext *io;
+     struct stream_context *stream_context;
+     struct stream *streams;
+ 
+@@ -235,13 +236,34 @@
+     unix_seek_callback( context, pos, SEEK_SET );
+ }
+ 
++static void free_demuxer( struct demuxer *demuxer )
++{
++    unsigned int i;
++
++    av_packet_free( &demuxer->last_packet );
++    if (demuxer->streams)
++    {
++        for (i = 0; i < demuxer->ctx->nb_streams; ++i)
++            av_bsf_free( &demuxer->streams[i].filter );
++        free( demuxer->streams );
++    }
++    /* Custom AVIO remains ours even if avformat_open_input cleared ctx. */
++    avformat_close_input( &demuxer->ctx );
++    if (demuxer->io)
++    {
++        av_freep( &demuxer->io->buffer );
++        avio_context_free( &demuxer->io );
++    }
++    free( demuxer );
++}
++
+ NTSTATUS demuxer_create( void *arg )
+ {
+     struct demuxer_create_params *params = arg;
+     const char *ext = params->url ? strrchr( params->url, '.' ) : "";
+     const AVInputFormat *format;
+     struct demuxer *demuxer;
+-    int i, ret;
++    int ret;
+ 
+     TRACE( "context %p, url %s, mime %s\n", params->context, debugstr_a(params->url), debugstr_a(params->mime_type) );
+ 
+@@ -255,10 +277,16 @@
+     demuxer->stream_context = params->context;
+ 
+     if (!(demuxer->ctx = avformat_alloc_context())) goto failed;
+-    if (!(demuxer->ctx->pb = avio_alloc_context( NULL, 0, 0, params->context, unix_read_callback, NULL, unix_seek_callback ))) goto failed;
+-
++    if (!(demuxer->io = avio_alloc_context( NULL, 0, 0, params->context, unix_read_callback, NULL, unix_seek_callback ))) goto failed;
++
++    demuxer->ctx->pb = demuxer->io;
+     if ((ret = avformat_open_input( &demuxer->ctx, NULL, NULL, NULL )) < 0)
++    {
+         WARN( "Failed to open input, error %s.\n", debugstr_averr(ret) );
++#ifdef __OHOS__
++        goto failed;
++#endif
++    }
+ #if !defined(__OHOS__)
+     if ((ret = mediaconv_demuxer_open( &demuxer->ctx, params->context ) < 0))
+     {
+@@ -309,15 +337,7 @@
+     return STATUS_SUCCESS;
+ 
+ failed:
+-    if (demuxer->ctx)
+-    {
+-        avio_context_free( &demuxer->ctx->pb );
+-        avformat_free_context( demuxer->ctx );
+-    }
+-    for (i = 0; demuxer->streams && i < demuxer->ctx->nb_streams; i++)
+-        av_bsf_free( &demuxer->streams[i].filter );
+-    free( demuxer->streams );
+-    free( demuxer );
++    free_demuxer( demuxer );
+ 
+ #if !defined(__OHOS__)
+     mediaconv_demuxer_exit();
+@@ -329,17 +349,11 @@
+ {
+     struct demuxer_destroy_params *params = arg;
+     struct demuxer *demuxer = get_demuxer( params->demuxer );
+-    int i;
+ 
+     TRACE( "demuxer %p\n", demuxer );
+ 
+     params->context = demuxer->stream_context;
+-    avio_context_free( &demuxer->ctx->pb );
+-    avformat_free_context( demuxer->ctx );
+-    for (i = 0; i < demuxer->ctx->nb_streams; i++)
+-        av_bsf_free( &demuxer->streams[i].filter );
+-    free( demuxer->streams );
+-    free( demuxer );
++    free_demuxer( demuxer );
+ 
+ #if !defined(__OHOS__)
+     mediaconv_demuxer_exit();

@@ -497,6 +497,14 @@
       {
         "path": "patches/wine/0113-uiautomationcore-pin-disconnecting-nodes.patch",
         "sha256": "73dd396fa8be8a041a268c0564047ad8f1813208ee7091bf377c9d250fdd4fc7"
+      },
+      {
+        "path": "patches/wine/0114-winedmo-wow64-destroy.patch",
+        "sha256": "a95ba4ae2841a827a0dba44f62fc97f81ac371dd5e21f3bc483f64956e2be499"
+      },
+      {
+        "path": "patches/wine/0115-winedmo-stream-lifetime.patch",
+        "sha256": "964d46691ce03a88d89a95c71b09d68241de6523d8f8490051320647146da2e3"
       }
     ],
     "virglrenderer": [

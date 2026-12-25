@@ -15,7 +15,7 @@ if [ "${1:-}" = --unix-modules ]; then
     shift
     for module in "$@"; do
         case "$module" in
-            ntdll|win32u|opengl32|winevulkan|winewayland.drv|winex11.drv|wineohos.drv|winegstreamer|wineserver) ;;
+            ntdll|win32u|opengl32|winevulkan|winewayland.drv|winex11.drv|wineohos.drv|winegstreamer|winedmo|wineserver) ;;
             *) echo "unsupported Unix module: $module" >&2; exit 1 ;;
         esac
         WINE_UNIX_MODULES="${WINE_UNIX_MODULES:+$WINE_UNIX_MODULES }$module"
@@ -426,6 +426,8 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0110-winegstreamer-disable-d3d11-
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0111-ntdll-amd64-processor-architectures.patch" "Report AMD64 native machine to AMD64 guest processes on ARM64EC"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0112-uiautomationcore-disconnect-all-providers.patch" "Export and implement UiaDisconnectAllProviders in uiautomationcore"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0113-uiautomationcore-pin-disconnecting-nodes.patch" "Hold disconnected provider nodes through COM teardown"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0114-winedmo-wow64-destroy.patch" "winedmo: pass the destroy layout across the WoW64 bridge"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0115-winedmo-stream-lifetime.patch" "winedmo: release filters before their format context and handle failed opens"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.
