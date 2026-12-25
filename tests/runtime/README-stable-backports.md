@@ -6,7 +6,10 @@
 python3 host_tests/wine_stable_backports_test.py --wine-src "$WINE_SRC"
 python3 host_tests/wine_font_compat_test.py --wine-src "$WINE_SRC"
 python3 host_tests/fex_overlay_replay_test.py --source "$FEX_SRC"
+FEX_SRC="$FEX_SRC" python3 host_tests/fex_wow64_synthetic_return_test.py
 ```
+
+WoW64 返回值测试在 x86-64 Linux 上从 FEX 仓库的锁定提交提取调用处理函数，分别编译应用返回值补丁前后的代码。UnixCall 和系统调用各对照六种 NTSTATUS 位模式，检查高 32 位、返回地址、栈指针和锁配对。可设置 `FEX_TEST_SANITIZERS=undefined UBSAN_OPTIONS=halt_on_error=1` 复测。该测试不执行真机 JIT。
 
 ## 真机探针
 

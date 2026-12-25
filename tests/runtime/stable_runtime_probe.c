@@ -143,7 +143,8 @@ static int media(const char *filename)
         s.pos = 0;
         LONG status = create(L"sample.mp4", &s, s.len, &duration, &streams, mime, &d);
         printf("open=%d status=%08lx streams=%u reads=%lu\n", i, status, streams, s.reads);
-        if (truncated && status && !d.handle) continue;
+        /* An access violation can surface as an NTSTATUS with no handle. */
+        if (truncated && (DWORD)status == 0xc0000001u && !d.handle && !streams) continue;
         if (status || !d.handle) return 14;
         BOOL valid = !truncated && streams == 2 && !wcscmp(mime, L"video/mp4") && duration > 0;
         if (valid && i % 2 == 0 && seek(d, duration / 2)) valid = FALSE;
