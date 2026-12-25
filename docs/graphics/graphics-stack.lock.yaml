@@ -509,6 +509,10 @@
       {
         "path": "patches/wine/0116-winmm-joystick-reconnect.patch",
         "sha256": "44f882c8bae6ebf9012024e9a68b79b68339ec067270f603026271340a2417ca"
+      },
+      {
+        "path": "patches/wine/0117-gdi32-font-linking.patch",
+        "sha256": "4a9242d4d4860ce7dffde3ebda3c993cd0f180688e2c800ffede4a77dafe2d19"
       }
     ],
     "virglrenderer": [

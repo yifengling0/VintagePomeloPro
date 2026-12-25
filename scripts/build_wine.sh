@@ -28,7 +28,7 @@ if [ "${1:-}" = --pe-modules ]; then
     shift
     for module in "$@"; do
         case "$module" in
-            wined3d|d3d9|uiautomationcore|winmm) ;;
+            wined3d|d3d9|uiautomationcore|winmm|gdi32) ;;
             *) echo "unsupported PE module: $module" >&2; exit 1 ;;
         esac
         WINE_PE_MODULES="${WINE_PE_MODULES:+$WINE_PE_MODULES }$module"
@@ -429,6 +429,7 @@ ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0113-uiautomationcore-pin-disconn
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0114-winedmo-wow64-destroy.patch" "winedmo: pass the destroy layout across the WoW64 bridge"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0115-winedmo-stream-lifetime.patch" "winedmo: release filters before their format context and handle failed opens"
 ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0116-winmm-joystick-reconnect.patch" "winmm: reacquire reconnected joysticks without duplicating slots"
+ensure_wine_patch "$SCRIPT_DIR/../patches/wine/0117-gdi32-font-linking.patch" "gdi32: allow font linking for shaped runs with missing glyphs"
 if [ "${1:-}" = --check-patches ]; then exit 0; fi
 
 # Normalize inherited temporary probes; keep the actual fault/exit paths intact.

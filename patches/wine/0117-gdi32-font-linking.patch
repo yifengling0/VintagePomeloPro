@@ -1,0 +1,58 @@
+Subject: gdi32: allow font linking for shaped runs with missing glyphs
+
+https://github.com/ValveSoftware/wine/commit/c3f73363e0231f05621ed62e519c2858514d4c1d
+
+diff --git a/dlls/gdi32/text.c b/dlls/gdi32/text.c
+--- a/dlls/gdi32/text.c
++++ b/dlls/gdi32/text.c
+@@ -337,6 +337,35 @@
+     HeapFree(GetProcessHeap(), 0, run);
+ }
+ 
++static BOOL run_needs_font_linking(HDC hdc, const WCHAR *str, int count)
++{
++    BOOL ret = FALSE;
++    WORD *glyphs;
++    int i;
++
++    if (!hdc)
++        return FALSE;
++
++    if (!(glyphs = HeapAlloc(GetProcessHeap(), 0, count * sizeof(*glyphs))))
++        return FALSE;
++
++    if (NtGdiGetGlyphIndicesW(hdc, str, count, glyphs, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR)
++    {
++        for (i = 0; i < count; ++i)
++        {
++            /* Ignore control characters when checking for missing glyphs. */
++            if (glyphs[i] == 0xffff && str[i] >= 32)
++            {
++                ret = TRUE;
++                break;
++            }
++        }
++    }
++
++    HeapFree(GetProcessHeap(), 0, glyphs);
++    return ret;
++}
++
+ /*************************************************************
+  *    BIDI_Reorder
+  *
+@@ -647,6 +676,14 @@
+                     HeapFree(GetProcessHeap(), 0, *lpGlyphs);
+                     *lpGlyphs = NULL;
+                 }
++                else if (run_needs_font_linking(hDC, text, cChars))
++                {
++                    TRACE("Shaped run needs font linking\n");
++                    j = nItems;
++                    doGlyphs = FALSE;
++                    HeapFree(GetProcessHeap(), 0, *lpGlyphs);
++                    *lpGlyphs = NULL;
++                }
+                 else
+                 {
+                     WORD *new_glyphs;
